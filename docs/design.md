@@ -1,0 +1,147 @@
+# UX & Visual Design — TV Episode Tracker
+
+Status: agreed · Last updated: 2026-12-05
+UI copy is Rioplatense Spanish (`es-AR`); examples below are shown in Spanish as they will appear. Interactive mockup: https://claude.ai/artifact/6yHtDpM7XHz5yJezjKoH7L (sources in [`mockup/`](mockup/)).
+
+## 1. Principles
+
+1. **One tap to "Visto"**: the most frequent action is always under the thumb.
+2. **What's next, first**: the home screen answers "what can I watch now?".
+3. **Calm by default**: no badges or noise except new Episodes; alerts respect Quiet Hours.
+4. **Night-friendly**: the dark theme is a first-class citizen.
+5. **Settings are boring and safe**: security actions live only in the PWA and ask for confirmation.
+
+## 2. Navigation
+
+Bottom tab bar (mobile) / left rail (desktop ≥ 900 px), 4 tabs:
+
+| Tab | Route | Purpose |
+|---|---|---|
+| **Pendientes** | `/` | Backlog grouped by Show; Next Episode on top of each group |
+| **Próximos** | `/proximos` | Episodes airing in the next 14 days, grouped by day |
+| **Mis series** | `/series` | Tracked Shows by Show Status + search to add |
+| **Ajustes** | `/ajustes` | Account, channels, Trakt, quiet hours, data, system status |
+
+Show detail (`/series/:id`) is pushed over any tab.
+
+## 3. Screens
+
+### 3.1 Pendientes (home)
+
+- Header: "Pendientes" + total count ("12 capítulos").
+- One card per Show with Unwatched Aired Episodes, sorted by most recent air time:
+  - small poster (2:3, 48 px wide), Show name, "S03E05 · El regreso", relative air time ("hace 2 h"), and "+3 más" if more pending.
+  - primary button **✓ Visto** on the right (44×44 min target).
+  - tapping the card opens Show detail scrolled to that Episode.
+- When marking an Episode with earlier Unwatched Episodes: bottom sheet "¿Marcar también los 4 anteriores?" [Solo este] [Marcar 5].
+- After marking: the card advances to the next Episode with a short slide animation; a snackbar "Marcado S03E05 · Deshacer" (5 s).
+- Empty state: "Estás al día 🎉 — Mirá lo que viene en Próximos."
+
+### 3.2 Próximos
+
+- Sections by day: "Hoy", "Mañana", "Jueves 11/12"…, times in 24 h ART ("22:00").
+- Row: poster, Show, "S02E08", time; Release Batches collapse into "T2 completa · 8 capítulos".
+- Episodes with date-only precision show "fecha sin hora".
+
+### 3.3 Mis series
+
+- Segmented control: **Viendo** · **Quiero ver** · **Pausadas** · **Abandonadas** (with counts).
+- Grid of posters (3 columns mobile, 6 desktop) with a progress bar (watched / aired) and an unwatched badge.
+- Search field on top ("Buscar series para agregar…"): results list with poster, year, network, and an **Agregar** button opening a sheet: status picker + "Ya vi hasta…" (season/episode pickers, optional).
+- Long-press / context menu on a poster: change status, quitar.
+
+### 3.4 Detalle de serie
+
+- Hero: background image with gradient, poster, name, network, "En emisión"/"Finalizada", status chip (tap to change).
+- Progress: "34 de 40 vistos".
+- Seasons as accordions; the season with the Next Episode is expanded. Header shows "8/10" and a "Marcar temporada" action.
+- Episode row: checkbox, "E05 · Título", date "12/11/2026 22:00"; Unaired rows dimmed; overflow menu "Marcar hasta aquí".
+- "Especiales" accordion at the end, collapsed.
+
+### 3.5 Ajustes
+
+Groups:
+1. **Cuenta**: name, time zone (default Buenos Aires), passkeys list (add / revoke), recovery codes (regenerate).
+2. **Notificaciones**: channels (Telegram ✓ / Web Push — phase 3), Quiet Hours (from/to), Weekly Digest toggle.
+3. **Telegram**: linked status; "Vincular" shows a 6-character code + "Enviá `/link ABC123` a @<bot>", with a deep link `https://t.me/<bot>?start=ABC123`; "Desvincular".
+4. **Trakt**: linked user; last sync; "Reimportar"; "Sin coincidencia (3)" → list.
+5. **Mis datos**: "Exportar (JSON)", "Borrar cuenta" (red; requires passkey confirmation).
+6. **Estado del sistema**: last Catalog refresh, last Trakt sync, outbox pending, last errors.
+
+### 3.6 Sign-in
+
+- Single screen: app name, "Ingresar con passkey" (primary), "Usar código de recuperación" (link).
+
+## 4. Telegram bot design
+
+New Episode Alert:
+
+```
+📺 El Faro
+S02E05 · "Marea alta"
+Salió hoy 23:00
+
+[✅ Visto]  [📋 Pendientes de la serie]
+```
+
+Release Batch:
+
+```
+📺 Ciudad Norte — Temporada 2 completa
+8 capítulos nuevos
+
+[📋 Ver lista]  [✅ Marcar todos]
+```
+
+After tapping ✅, the message is edited: `✅ Visto · S02E05` + `[↩️ Desmarcar]`.
+
+Postponement Notice: `⏰ El Faro S02E06 se pospuso al jueves 18/12 23:00.`
+
+Weekly Digest (Monday 09:00): list grouped by day, max 20 lines, "+N más en la app".
+
+`/next`: one line per Watching show with its Next Episode and a ✅ button. `/search <título>`: up to 5 results, each with [➕ Viendo] [⭐ Quiero ver]. `/shows`: status filter buttons → paginated list (8 per page) → tapping a Show opens seasons → episodes with ✅ / ↩️.
+
+Unlinked chat: "Este bot es privado. Si tenés cuenta, generá un código en Ajustes → Telegram y enviá /link CODIGO."
+
+## 5. Visual language
+
+### 5.1 Color tokens
+
+| Token | Light | Dark |
+|---|---|---|
+| `--bg` | `#F7F7F5` | `#0E0F12` |
+| `--surface` | `#FFFFFF` | `#17191E` |
+| `--surface-2` | `#EFEFEC` | `#20232A` |
+| `--text` | `#15171A` | `#ECEDEF` |
+| `--text-muted` | `#5D626B` | `#9AA0AA` |
+| `--accent` (actions, "Visto") | `#0B7A5C` | `#34C796` |
+| `--accent-contrast` | `#FFFFFF` | `#06231A` |
+| `--warn` (postponed, errors) | `#B4540A` | `#F2A25C` |
+| `--danger` | `#B3261E` | `#F2817A` |
+| `--border` | `#E1E1DC` | `#2A2E36` |
+
+All text/background pairs meet WCAG AA (≥ 4.5:1 for body text).
+
+### 5.2 Typography
+
+System font stack (`-apple-system, "SF Pro Text", "Segoe UI", Roboto, sans-serif`) for native feel on iPhone; tabular numerals for episode codes and times (`font-variant-numeric: tabular-nums`). Scale: 13 / 15 / 17 (body) / 20 / 28.
+
+### 5.3 Shape & spacing
+
+8 px grid; card radius 14 px; posters radius 8 px; tap targets ≥ 44 px; safe-area insets respected (`env(safe-area-inset-*)`) for the tab bar on iPhone.
+
+### 5.4 Motion
+
+150–200 ms ease-out for card advance and sheet; respects `prefers-reduced-motion`.
+
+## 6. Accessibility
+
+- Every icon button has an accessible label ("Marcar S03E05 como visto").
+- Watched state conveyed by icon + text, not color only.
+- Focus order follows visual order; sheets trap focus; VoiceOver tested on iPhone.
+
+## 7. iPhone specifics
+
+- `manifest.webmanifest`: `display: standalone`, theme colors per scheme, maskable icons, Spanish name "Episodios".
+- First-visit banner in Safari explaining "Compartir → Agregar a inicio" (needed for Web Push in phase 3).
+- No reliance on Background Sync; refresh on app focus.

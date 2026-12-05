@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Episodios — PWA</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#34C796}a:hover{color:#5fd9ad}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; display: flex; flex-direction: column; background: {{t.bg}}; color: {{t.text}}; font-family: -apple-system, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif; position: relative; overflow: hidden">
+<main style="flex: 1; min-height: 0; overflow-y: auto">
+
+<sc-if value="{{isDetail}}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column">
+<div style="background: {{d.color}}; padding: 12px 16px 20px; display: flex; flex-direction: column; gap: 14px">
+<button onClick="{{closeDetail}}" style="align-self: flex-start; height: 44px; display: flex; align-items: center; gap: 4px; background: rgba(0,0,0,0.28); color: #fff; border: 0; border-radius: 22px; padding: 0 14px 0 8px; font-size: 15px; cursor: pointer"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>Volver</button>
+<div style="display: flex; gap: 14px; align-items: flex-end">
+<div style="width: 72px; height: 108px; border-radius: 8px; background: rgba(0,0,0,0.3); display: flex; align-items: center; justify-content: center; color: #fff; font-size: 22px; font-weight: 700; flex-shrink: 0">{{d.initials}}</div>
+<div style="display: flex; flex-direction: column; gap: 6px; color: #fff; min-width: 0">
+<h1 style="margin: 0; font-size: 26px; line-height: 1.15">{{d.name}}</h1>
+<span style="font-size: 14px; opacity: 0.9">{{d.meta}}</span>
+<span style="align-self: flex-start; font-size: 13px; font-weight: 600; background: rgba(255,255,255,0.92); color: #15171A; border-radius: 12px; padding: 4px 10px">{{d.statusLabel}}</span>
+</div>
+</div>
+</div>
+<div style="padding: 16px 16px 6px; display: flex; flex-direction: column; gap: 8px">
+<span style="font-size: 15px; color: {{t.muted}}; font-variant-numeric: tabular-nums">{{d.progressLabel}}</span>
+<div style="height: 6px; border-radius: 3px; background: {{t.surface2}}; overflow: hidden"><div style="height: 6px; width: {{d.pct}}; background: {{t.accent}}"></div></div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 10px; padding: 10px 16px 24px">
+<sc-for list="{{d.seasons}}" as="se" hint-placeholder-count="2">
+<div style="background: {{t.surface}}; border: 1px solid {{t.border}}; border-radius: 14px; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 8px; padding: 4px 8px 4px 4px">
+<button onClick="{{se.toggle}}" aria-expanded="{{se.isOpen}}" style="flex: 1; height: 48px; display: flex; align-items: center; gap: 8px; background: none; border: 0; color: {{t.text}}; font-size: 17px; font-weight: 600; cursor: pointer; padding: 0 8px; text-align: left">{{se.label}}<span style="font-size: 14px; font-weight: 400; color: {{t.muted}}; font-variant-numeric: tabular-nums">{{se.countLabel}}</span></button>
+<button onClick="{{se.markAll}}" style="height: 36px; border-radius: 18px; border: 1px solid {{t.border}}; background: {{t.surface2}}; color: {{t.text}}; font-size: 13px; padding: 0 12px; cursor: pointer">Marcar temporada</button>
+</div>
+<sc-if value="{{se.isOpen}}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; flex-direction: column; border-top: 1px solid {{t.border}}">
+<sc-for list="{{se.eps}}" as="ep" hint-placeholder-count="4">
+<div style="display: flex; align-items: center; gap: 12px; padding: 6px 12px; opacity: {{ep.opacity}}">
+<button onClick="{{ep.toggle}}" disabled="{{ep.disabled}}" aria-pressed="{{ep.checked}}" aria-label="{{ep.aria}}" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; background: none; border: 0; cursor: pointer; padding: 0; flex-shrink: 0"><span style="width: 26px; height: 26px; border-radius: 13px; display: flex; align-items: center; justify-content: center; border: 2px solid {{ep.ring}}; background: {{ep.fill}}; color: {{t.accentText}}; box-sizing: border-box"><sc-if value="{{ep.checked}}" hint-placeholder-val="{{ true }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg></sc-if></span></button>
+<div style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
+<span style="font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ep.label}}</span>
+<span style="font-size: 13px; color: {{t.muted}}; font-variant-numeric: tabular-nums">{{ep.date}}</span>
+</div>
+</div>
+</sc-for>
+</div>
+</sc-if>
+</div>
+</sc-for>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{isPend}}" hint-placeholder-val="{{ true }}">
+<header style="padding: 24px 20px 8px">
+<h1 style="margin: 0; font-size: 28px">Pendientes</h1>
+<p style="margin: 4px 0 0; font-size: 15px; color: {{t.muted}}">{{pendLabel}}</p>
+</header>
+<div style="display: flex; flex-direction: column; gap: 10px; padding: 8px 16px 24px">
+<sc-for list="{{backlog}}" as="b" hint-placeholder-count="3">
+<div style="display: flex; align-items: center; gap: 10px; background: {{t.surface}}; border: 1px solid {{t.border}}; border-radius: 14px; padding: 10px">
+<button onClick="{{b.open}}" aria-label="Abrir {{b.name}}" style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; background: none; border: 0; padding: 0; text-align: left; color: {{t.text}}; cursor: pointer">
+<span style="width: 48px; height: 72px; border-radius: 8px; background: {{b.color}}; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 15px; flex-shrink: 0">{{b.initials}}</span>
+<span style="min-width: 0; display: flex; flex-direction: column; gap: 3px">
+<span style="font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{b.name}}</span>
+<span style="font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{b.code}} · {{b.title}}</span>
+<span style="font-size: 13px; color: {{t.muted}}">{{b.sub}}</span>
+</span>
+</button>
+<button onClick="{{b.mark}}" aria-label="Marcar {{b.code}} de {{b.name}} como visto" style="height: 44px; padding: 0 14px; border-radius: 22px; border: 0; background: {{t.accent}}; color: {{t.accentText}}; font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 6px; cursor: pointer; flex-shrink: 0"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>Visto</button>
+</div>
+</sc-for>
+<sc-if value="{{pendEmpty}}" hint-placeholder-val="{{ false }}">
+<div style="padding: 48px 16px; text-align: center; display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 20px; font-weight: 600">Estás al día</span>
+<span style="font-size: 15px; color: {{t.muted}}">Mirá lo que viene en Próximos.</span>
+</div>
+</sc-if>
+</div>
+</sc-if>
+
+<sc-if value="{{isProx}}" hint-placeholder-val="{{ false }}">
+<header style="padding: 24px 20px 8px">
+<h1 style="margin: 0; font-size: 28px">Próximos</h1>
+<p style="margin: 4px 0 0; font-size: 15px; color: {{t.muted}}">Próximos 14 días · hora de Buenos Aires</p>
+</header>
+<div style="display: flex; flex-direction: column; gap: 18px; padding: 8px 16px 24px">
+<sc-for list="{{upcoming}}" as="g" hint-placeholder-count="3">
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: {{t.muted}}">{{g.day}}</h2>
+<sc-for list="{{g.items}}" as="u" hint-placeholder-count="1">
+<div style="display: flex; align-items: center; gap: 12px; background: {{t.surface}}; border: 1px solid {{t.border}}; border-radius: 14px; padding: 10px">
+<span style="width: 36px; height: 54px; border-radius: 6px; background: {{u.color}}; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 12px; flex-shrink: 0">{{u.initials}}</span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span style="font-size: 16px; font-weight: 600">{{u.name}}</span>
+<span style="font-size: 14px; color: {{t.muted}}; font-variant-numeric: tabular-nums">{{u.code}}</span>
+</span>
+<span style="font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; color: {{u.timeColor}}">{{u.time}}</span>
+</div>
+</sc-for>
+</section>
+</sc-for>
+</div>
+</sc-if>
+
+<sc-if value="{{isSeries}}" hint-placeholder-val="{{ false }}">
+<header style="padding: 24px 20px 8px; display: flex; flex-direction: column; gap: 12px">
+<h1 style="margin: 0; font-size: 28px">Mis series</h1>
+<label style="display: flex; align-items: center; gap: 8px; height: 44px; border-radius: 12px; background: {{t.surface2}}; padding: 0 12px; color: {{t.muted}}">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+<input type="search" aria-label="Buscar series para agregar" placeholder="Buscar series para agregar…" style="flex: 1; border: 0; background: none; outline: none; font-size: 16px; color: {{t.text}}; font-family: inherit">
+</label>
+</header>
+<div style="display: flex; gap: 6px; padding: 4px 16px 12px; overflow-x: auto">
+<sc-for list="{{filters}}" as="f" hint-placeholder-count="4">
+<button onClick="{{f.pick}}" aria-pressed="{{f.active}}" style="height: 36px; border-radius: 18px; padding: 0 12px; font-size: 14px; white-space: nowrap; cursor: pointer; border: 1px solid {{f.border}}; background: {{f.bg}}; color: {{f.fg}}; font-weight: 600">{{f.label}}</button>
+</sc-for>
+</div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 0 16px 24px">
+<sc-for list="{{grid}}" as="s" hint-placeholder-count="3">
+<button onClick="{{s.open}}" aria-label="Abrir {{s.name}}" style="display: flex; flex-direction: column; gap: 6px; background: none; border: 0; padding: 0; text-align: left; color: {{t.text}}; cursor: pointer">
+<span style="position: relative; aspect-ratio: 2 / 3; border-radius: 8px; background: {{s.color}}; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 22px; font-weight: 700">{{s.initials}}<sc-if value="{{s.hasBadge}}" hint-placeholder-val="{{ true }}"><span style="position: absolute; top: 6px; right: 6px; min-width: 22px; height: 22px; border-radius: 11px; background: {{t.accent}}; color: {{t.accentText}}; font-size: 12px; display: flex; align-items: center; justify-content: center; padding: 0 5px; box-sizing: border-box">{{s.unwatched}}</span></sc-if></span>
+<span style="height: 4px; border-radius: 2px; background: {{t.surface2}}; overflow: hidden; display: block"><span style="display: block; height: 4px; width: {{s.pct}}; background: {{t.accent}}"></span></span>
+<span style="font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{s.name}}</span>
+</button>
+</sc-for>
+</div>
+</sc-if>
+
+<sc-if value="{{isAjustes}}" hint-placeholder-val="{{ false }}">
+<header style="padding: 24px 20px 8px"><h1 style="margin: 0; font-size: 28px">Ajustes</h1></header>
+<div style="display: flex; flex-direction: column; gap: 18px; padding: 8px 16px 24px">
+<sc-for list="{{settings}}" as="grp" hint-placeholder-count="4">
+<section style="display: flex; flex-direction: column; gap: 6px">
+<h2 style="margin: 0 4px; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: {{t.muted}}">{{grp.title}}</h2>
+<div style="background: {{t.surface}}; border: 1px solid {{t.border}}; border-radius: 14px; overflow: hidden">
+<sc-for list="{{grp.rows}}" as="r" hint-placeholder-count="2">
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 6px 14px; border-top: {{r.divider}}">
+<span style="font-size: 16px; color: {{r.labelColor}}">{{r.label}}</span>
+<span style="font-size: 15px; color: {{r.valueColor}}; text-align: right; font-variant-numeric: tabular-nums">{{r.value}}</span>
+</div>
+</sc-for>
+</div>
+</section>
+</sc-for>
+</div>
+</sc-if>
+
+</main>
+
+<nav aria-label="Secciones" style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid {{t.border}}; background: {{t.surface}}; padding: 4px 4px 24px; flex-shrink: 0">
+<button onClick="{{goPend}}" style="height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; background: none; border: 0; font-size: 11px; cursor: pointer; color: {{tabPend}}"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="13" rx="2"></rect><path d="M8 21h8M10 9.5l4 2-4 2z"></path></svg>Pendientes</button>
+<button onClick="{{goProx}}" style="height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; background: none; border: 0; font-size: 11px; cursor: pointer; color: {{tabProx}}"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"></rect><path d="M3 10h18M8 3v4M16 3v4"></path></svg>Próximos</button>
+<button onClick="{{goSeries}}" style="height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; background: none; border: 0; font-size: 11px; cursor: pointer; color: {{tabSeries}}"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"></rect><rect x="14" y="3" width="7" height="9" rx="1.5"></rect><rect x="3" y="15" width="7" height="6" rx="1.5"></rect><rect x="14" y="15" width="7" height="6" rx="1.5"></rect></svg>Mis series</button>
+<button onClick="{{goAjustes}}" style="height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; background: none; border: 0; font-size: 11px; cursor: pointer; color: {{tabAjustes}}"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg>Ajustes</button>
+</nav>
+
+<sc-if value="{{hasSnack}}" hint-placeholder-val="{{ false }}">
+<div role="status" style="position: absolute; left: 16px; right: 16px; bottom: 96px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: {{t.text}}; color: {{t.bg}}; border-radius: 12px; padding: 4px 6px 4px 16px; font-size: 15px">
+<span>{{snackText}}</span>
+<button onClick="{{undo}}" style="height: 44px; background: none; border: 0; color: {{t.snackAction}}; font-weight: 700; font-size: 15px; padding: 0 12px; cursor: pointer">Deshacer</button>
+</div>
+</sc-if>
+
+<sc-if value="{{hasSheet}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; background: rgba(0,0,0,0.5); display: flex; align-items: flex-end">
+<div role="dialog" aria-modal="true" aria-label="Marcar capítulos anteriores" style="width: 100%; background: {{t.surface}}; border-radius: 18px 18px 0 0; padding: 20px 16px 32px; display: flex; flex-direction: column; gap: 14px; box-sizing: border-box">
+<h2 style="margin: 0; font-size: 20px">{{sheetTitle}}</h2>
+<p style="margin: 0; font-size: 15px; color: {{t.muted}}">{{sheetBody}}</p>
+<div style="display: flex; gap: 10px">
+<button onClick="{{sheetOnlyThis}}" style="flex: 1; height: 48px; border-radius: 24px; border: 1px solid {{t.border}}; background: {{t.surface2}}; color: {{t.text}}; font-size: 16px; font-weight: 600; cursor: pointer">Solo este</button>
+<button onClick="{{sheetAll}}" style="flex: 1; height: 48px; border-radius: 24px; border: 0; background: {{t.accent}}; color: {{t.accentText}}; font-size: 16px; font-weight: 600; cursor: pointer">{{sheetAllLabel}}</button>
+</div>
+</div>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":true},"$preview":{"width":390,"height":844}}'>
+var SHOWS = [
+  { id: 'faro', name: 'El Faro', initials: 'EF', color: '#2F5D7C', meta: 'Norte TV · En emisión', status: 'watching', recent: 'hace 2 h', last: [2026, 12, 5], next: [2026, 12, 6], seasons: [{ n: 1, count: 8, aired: 8, watched: 8 }, { n: 2, count: 10, aired: 5, watched: 3 }] },
+  { id: 'ciudad', name: 'Ciudad Norte', initials: 'CN', color: '#7A3E5C', meta: 'Streaming · Temporada 2 completa', status: 'watching', recent: 'ayer · temporada completa', batch: true, last: [2026, 12, 4], seasons: [{ n: 1, count: 8, aired: 8, watched: 8 }, { n: 2, count: 8, aired: 8, watched: 0 }] },
+  { id: 'herederos', name: 'Los Herederos', initials: 'LH', color: '#5B4A86', meta: 'Canal Sur · En emisión', status: 'watching', recent: 'hace 3 días', last: [2026, 12, 2], next: [2026, 12, 11], seasons: [{ n: 3, count: 10, aired: 10, watched: 10 }, { n: 4, count: 10, aired: 10, watched: 9 }] },
+  { id: 'orbita', name: 'Órbita', initials: 'OR', color: '#2E6B57', meta: 'Streaming · En emisión', status: 'watching', recent: 'hace 5 días', last: [2026, 11, 28], next: [2026, 12, 5], seasons: [{ n: 1, count: 6, aired: 6, watched: 6 }, { n: 2, count: 6, aired: 2, watched: 2 }] },
+  { id: 'puerto', name: 'Puerto Frío', initials: 'PF', color: '#8A5A2B', meta: 'Finalizada', status: 'plan_to_watch', recent: '', last: [2025, 3, 1], seasons: [{ n: 1, count: 8, aired: 8, watched: 0 }] },
+  { id: 'fabrica', name: 'La Fábrica', initials: 'LF', color: '#4A5568', meta: 'Finalizada', status: 'paused', recent: '', last: [2026, 6, 10], seasons: [{ n: 1, count: 10, aired: 10, watched: 4 }] }
+];
+var TITLES = { 'faro-2-4': 'Niebla', 'faro-2-5': 'Marea alta', 'faro-2-6': 'Faro apagado', 'ciudad-2-1': 'Regreso', 'herederos-4-10': 'Testamento', 'orbita-2-3': 'Perigeo' };
+var STATUS = { watching: 'Viendo', plan_to_watch: 'Quiero ver', paused: 'Pausada', dropped: 'Abandonada' };
+var DARK = { bg: '#0E0F12', surface: '#17191E', surface2: '#20232A', text: '#ECEDEF', muted: '#9AA0AA', accent: '#34C796', accentText: '#06231A', border: '#2A2E36', warn: '#F2A25C', snackAction: '#0B7A5C' };
+var LIGHT = { bg: '#F7F7F5', surface: '#FFFFFF', surface2: '#EFEFEC', text: '#15171A', muted: '#5D626B', accent: '#0B7A5C', accentText: '#FFFFFF', border: '#E1E1DC', warn: '#B4540A', snackAction: '#34C796' };
+function pad(n) { return n < 10 ? '0' + n : '' + n; }
+function code(s, e) { return 'S' + pad(s) + 'E' + pad(e); }
+function fmt(d) { return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear(); }
+
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    var w = {};
+    SHOWS.forEach(function (s) { s.seasons.forEach(function (se) { for (var e = 1; e <= se.count; e++) w[s.id + '-' + se.n + '-' + e] = e <= se.watched; }); });
+    this.state = { tab: 'pend', detail: null, w: w, filter: 'watching', open: {}, sheet: null, snack: null };
+  }
+  eps(show) {
+    var w = this.state.w, out = [];
+    var last = new Date(show.last[0], show.last[1] - 1, show.last[2]);
+    var airedTotal = 0;
+    show.seasons.forEach(function (se) { airedTotal += se.aired; });
+    var idx = 0;
+    show.seasons.forEach(function (se) {
+      for (var e = 1; e <= se.count; e++) {
+        var key = show.id + '-' + se.n + '-' + e, aired = e <= se.aired, date;
+        if (aired) {
+          var back = show.batch && se.n === show.seasons[show.seasons.length - 1].n ? 0 : (airedTotal - 1 - idx) * 7;
+          if (show.batch && se.n !== show.seasons[show.seasons.length - 1].n) back = 365;
+          var d = new Date(last); d.setDate(d.getDate() - back); date = fmt(d) + ' 22:00'; idx++;
+        } else if (show.next && e === se.aired + 1) {
+          date = fmt(new Date(show.next[0], show.next[1] - 1, show.next[2])) + ' 23:00';
+        } else { date = 'Sin fecha'; }
+        out.push({ key: key, s: se.n, e: e, aired: aired, watched: !!w[key], title: TITLES[key] || ('Capítulo ' + e), code: code(se.n, e), date: date });
+      }
+    });
+    return out;
+  }
+  setWatched(keys, val, text) {
+    var w = Object.assign({}, this.state.w), prev = {};
+    keys.forEach(function (k) { prev[k] = w[k]; w[k] = val; });
+    var self = this;
+    clearTimeout(this.snackTimer);
+    this.snackTimer = setTimeout(function () { self.setState({ snack: null }); }, 5000);
+    this.setState({ w: w, sheet: null, snack: { text: text, prev: prev } });
+  }
+  componentWillUnmount() { clearTimeout(this.snackTimer); }
+  renderVals() {
+    var self = this, st = this.state, t = this.props.dark === false ? LIGHT : DARK;
+    var byId = {}; SHOWS.forEach(function (s) { byId[s.id] = s; });
+    var open = function (id) { return function () { self.setState({ detail: id }); }; };
+
+    var backlog = [], pendTotal = 0;
+    SHOWS.filter(function (s) { return s.status === 'watching'; }).forEach(function (s) {
+      var pending = self.eps(s).filter(function (x) { return x.aired && !x.watched; });
+      if (!pending.length) return;
+      pendTotal += pending.length;
+      var n = pending[0];
+      backlog.push({ name: s.name, initials: s.initials, color: s.color, code: n.code, title: n.title,
+        sub: s.recent + (pending.length > 1 ? ' · +' + (pending.length - 1) + ' más' : ''),
+        open: open(s.id), mark: function () { self.setWatched([n.key], true, 'Marcado ' + n.code); } });
+    });
+
+    var counts = { watching: 0, plan_to_watch: 0, paused: 0, dropped: 0 };
+    SHOWS.forEach(function (s) { counts[s.status]++; });
+    var filters = ['watching', 'plan_to_watch', 'paused', 'dropped'].map(function (k) {
+      var a = st.filter === k;
+      return { label: { watching: 'Viendo', plan_to_watch: 'Quiero ver', paused: 'Pausadas', dropped: 'Abandonadas' }[k] + ' ' + counts[k], active: a,
+        bg: a ? t.text : t.surface, fg: a ? t.bg : t.text, border: a ? t.text : t.border, pick: function () { self.setState({ filter: k }); } };
+    });
+    var grid = SHOWS.filter(function (s) { return s.status === st.filter; }).map(function (s) {
+      var all = self.eps(s), aired = all.filter(function (x) { return x.aired; }), seen = aired.filter(function (x) { return x.watched; }).length;
+      var un = aired.length - seen;
+      return { name: s.name, initials: s.initials, color: s.color, unwatched: un, hasBadge: un > 0 && s.status === 'watching', pct: Math.round(100 * seen / Math.max(1, aired.length)) + '%', open: open(s.id) };
+    });
+
+    var d = { seasons: [] };
+    if (st.detail) {
+      var s = byId[st.detail], all = this.eps(s), aired = all.filter(function (x) { return x.aired; });
+      var seen = aired.filter(function (x) { return x.watched; }).length;
+      var nextEp = all.filter(function (x) { return x.aired && !x.watched; })[0];
+      var defOpen = nextEp ? nextEp.s : s.seasons[s.seasons.length - 1].n;
+      d = { name: s.name, initials: s.initials, color: s.color, meta: s.meta, statusLabel: STATUS[s.status],
+        progressLabel: seen + ' de ' + aired.length + ' vistos', pct: Math.round(100 * seen / Math.max(1, aired.length)) + '%',
+        seasons: s.seasons.map(function (se) {
+          var k = s.id + '-' + se.n, isOpen = st.open[k] === undefined ? se.n === defOpen : st.open[k];
+          var list = all.filter(function (x) { return x.s === se.n; });
+          var sw = list.filter(function (x) { return x.watched; }).length;
+          return { label: 'Temporada ' + se.n, countLabel: sw + '/' + se.count, isOpen: isOpen,
+            toggle: function () { var o = Object.assign({}, st.open); o[k] = !isOpen; self.setState({ open: o }); },
+            markAll: function () { self.setWatched(list.filter(function (x) { return x.aired; }).map(function (x) { return x.key; }), true, 'Temporada ' + se.n + ' marcada'); },
+            eps: list.map(function (x) {
+              return { label: 'E' + pad(x.e) + ' · ' + x.title, date: x.date, checked: x.watched, disabled: !x.aired,
+                opacity: x.aired ? 1 : 0.45, ring: x.watched ? t.accent : t.muted, fill: x.watched ? t.accent : 'transparent',
+                aria: (x.watched ? 'Desmarcar ' : 'Marcar ') + x.code + (x.watched ? '' : ' como visto'),
+                toggle: function () {
+                  if (x.watched) return self.setWatched([x.key], false, 'Desmarcado ' + x.code);
+                  var earlier = all.filter(function (y) { return y.aired && !y.watched && (y.s < x.s || (y.s === x.s && y.e < x.e)); });
+                  if (earlier.length) return self.setState({ sheet: { ep: x, earlier: earlier } });
+                  self.setWatched([x.key], true, 'Marcado ' + x.code);
+                } };
+            }) };
+        }) };
+    }
+
+    var sh = st.sheet;
+    var tab = function (k) { return !st.detail && st.tab === k; };
+    var col = function (k) { return st.tab === k ? t.accent : t.muted; };
+    var go = function (k) { return function () { self.setState({ tab: k, detail: null }); }; };
+    var row = function (label, value, i, danger) { return { label: label, value: value, divider: i ? '1px solid ' + t.border : '0', labelColor: danger ? '#F2817A' : t.text, valueColor: t.muted }; };
+
+    return {
+      t: t, d: d, isDetail: !!st.detail, isPend: tab('pend'), isProx: tab('prox'), isSeries: tab('series'), isAjustes: tab('ajustes'),
+      closeDetail: function () { self.setState({ detail: null }); },
+      backlog: backlog, pendEmpty: backlog.length === 0, pendLabel: pendTotal === 1 ? '1 capítulo' : pendTotal + ' capítulos',
+      upcoming: [
+        { day: 'Hoy · viernes 5/12', items: [{ name: 'Órbita', initials: 'OR', color: '#2E6B57', code: 'S02E03 · Perigeo', time: '23:00', timeColor: t.text }] },
+        { day: 'Mañana · sábado 6/12', items: [{ name: 'El Faro', initials: 'EF', color: '#2F5D7C', code: 'S02E06 · Faro apagado', time: '23:00', timeColor: t.text }] },
+        { day: 'Jueves 11/12', items: [{ name: 'Los Herederos', initials: 'LH', color: '#5B4A86', code: 'S05E01 · Estreno de temporada', time: '21:00', timeColor: t.text }] },
+        { day: 'Sábado 13/12', items: [{ name: 'El Faro', initials: 'EF', color: '#2F5D7C', code: 'S02E07 · Pospuesto desde el 12/12', time: '23:00', timeColor: t.warn }, { name: 'Órbita', initials: 'OR', color: '#2E6B57', code: 'S02E04', time: 'sin hora', timeColor: t.muted }] }
+      ],
+      filters: filters, grid: grid,
+      settings: [
+        { title: 'Notificaciones', rows: [row('Canal', 'Telegram', 0), row('Horario de silencio', '00:00 – 08:00', 1), row('Resumen semanal', 'Lunes 09:00', 2), row('Web Push', 'Próximamente', 3)] },
+        { title: 'Telegram', rows: [row('Chat vinculado', 'Vinculado', 0), row('Desvincular', '', 1, true)] },
+        { title: 'Trakt', rows: [row('Cuenta', 'Vinculada', 0), row('Última sincronización', 'hace 4 min', 1), row('Sin coincidencia', '3', 2), row('Reimportar desde Trakt', '', 3)] },
+        { title: 'Cuenta', rows: [row('Zona horaria', 'Buenos Aires', 0), row('Passkeys', '2', 1), row('Códigos de recuperación', '8 sin usar', 2)] },
+        { title: 'Estado del sistema', rows: [row('Revisión de capítulos', 'hace 3 min', 0), row('Envíos pendientes a Trakt', '0', 1), row('Errores recientes', 'Ninguno', 2)] },
+        { title: 'Mis datos', rows: [row('Exportar (JSON)', '', 0), row('Borrar cuenta', '', 1, true)] }
+      ],
+      goPend: go('pend'), goProx: go('prox'), goSeries: go('series'), goAjustes: go('ajustes'),
+      tabPend: col('pend'), tabProx: col('prox'), tabSeries: col('series'), tabAjustes: col('ajustes'),
+      hasSnack: !!st.snack, snackText: st.snack ? st.snack.text : '',
+      undo: function () { var w = Object.assign({}, st.w, st.snack.prev); clearTimeout(self.snackTimer); self.setState({ w: w, snack: null }); },
+      hasSheet: !!sh,
+      sheetTitle: sh ? '¿Marcar también ' + (sh.earlier.length === 1 ? 'el anterior' : 'los ' + sh.earlier.length + ' anteriores') + '?' : '',
+      sheetBody: sh ? 'Hay capítulos sin ver antes de ' + sh.ep.code + '.' : '',
+      sheetAllLabel: sh ? 'Marcar ' + (sh.earlier.length + 1) : '',
+      sheetOnlyThis: function () { self.setWatched([sh.ep.key], true, 'Marcado ' + sh.ep.code); },
+      sheetAll: function () { self.setWatched(sh.earlier.map(function (y) { return y.key; }).concat([sh.ep.key]), true, (sh.earlier.length + 1) + ' capítulos marcados'); }
+    };
+  }
+}
+</script>
+</body>
+</html>

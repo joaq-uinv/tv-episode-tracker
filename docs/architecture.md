@@ -1,0 +1,266 @@
+# Architecture — TV Episode Tracker
+
+Status: agreed · Last updated: 2026-12-05
+Requirements: [`spec.md`](spec.md) · Glossary: [`CONTEXT.md`](../CONTEXT.md) · Decisions: [`adr/`](adr/)
+
+## 1. Overview
+
+```mermaid
+flowchart LR
+  subgraph Client
+    PWA["PWA (React + Vite)\nSafari iPhone / desktop"]
+    TG["Telegram app"]
+  end
+
+  subgraph Cloudflare["Cloudflare (free tier)"]
+    Pages["Pages\nstatic PWA"]
+    API["Worker: api\nHono — /api/*, /telegram/webhook"]
+    Cron["Worker: scheduled\nCron Trigger */5"]
+    D1[("D1 (SQLite)")]
+  end
+
+  TVmaze["TVmaze API\n(no key)"]
+  Trakt["Trakt API\n(OAuth)"]
+  TBot["Telegram Bot API"]
+  HC["Healthchecks.io"]
+
+  PWA -->|HTTPS, session cookie| API
+  PWA --- Pages
+  TG --> TBot -->|webhook + secret token| API
+  API --> D1
+  Cron --> D1
+  API --> TVmaze
+  Cron --> TVmaze
+  API --> Trakt
+  Cron --> Trakt
+  Cron --> TBot
+  API --> TBot
+  Cron -->|ping| HC
+```
+
+A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram webhook) and `scheduled` (Cron). The PWA is served by Cloudflare Pages on the same site (`/` for the app, `/api` routed to the Worker) so the session cookie is first-party.
+
+## 2. Repository layout
+
+```
+/
+├── CONTEXT.md
+├── docs/ (spec, architecture, design, plan, adr/)
+├── packages/
+│   └── shared/            # Zod schemas, DTO types, domain rules shared by client & server
+│       └── src/domain/    # pure functions: airedAt(), nextEpisode(), backlog(), releaseBatches()
+├── apps/
+│   ├── worker/            # Hono API, Telegram webhook, scheduled jobs
+│   │   ├── src/
+│   │   │   ├── index.ts           # fetch + scheduled entry points
+│   │   │   ├── http/              # routes (thin): auth, shows, episodes, settings, telegram
+│   │   │   ├── services/          # use cases: tracking, alerts, traktSync, catalogRefresh, linking
+│   │   │   ├── repositories/      # the ONLY layer that touches D1; every method takes userId
+│   │   │   ├── providers/         # CatalogProvider (TVmaze), TraktClient, TelegramClient, Notifier
+│   │   │   ├── jobs/              # scheduled job steps with cursors and budgets
+│   │   │   └── security/          # sessions, WebAuthn, crypto (AES-GCM), HMAC for callback data
+│   │   ├── migrations/            # Drizzle-generated SQL
+│   │   └── wrangler.toml
+│   └── web/               # React + Vite + vite-plugin-pwa + TanStack Query
+└── pnpm-workspace.yaml
+```
+
+Layering rule: `http` → `services` → `repositories`/`providers`. Routes do validation (Zod) and auth only; services hold use cases; pure domain rules live in `packages/shared/src/domain` and are unit-tested without I/O.
+
+## 3. Tech stack
+
+| Concern | Choice |
+|---|---|
+| Language | TypeScript (strict) everywhere |
+| API framework | Hono on Cloudflare Workers ([ADR 0003](adr/0003-hono-and-react-vite-over-nest-and-next.md)) |
+| Database | Cloudflare D1 + Drizzle ORM ([ADR 0001](adr/0001-cloudflare-free-tier-hosting.md)) |
+| Validation | Zod (shared schemas) |
+| Passkeys | `@simplewebauthn/server` / `@simplewebauthn/browser` (WebCrypto based) |
+| Client | React, Vite, TanStack Query, React Router, `vite-plugin-pwa` (Workbox) |
+| Catalog | TVmaze ([ADR 0002](adr/0002-tvmaze-as-show-catalog.md)) |
+| Watch history | Trakt API ([ADR 0004](adr/0004-two-way-trakt-sync.md)) |
+| Notifications | Telegram Bot API (MVP); Web Push with VAPID via a WebCrypto-based library (phase 3) |
+| Monitoring | Healthchecks.io (dead-man's switch) + bot self-alerts |
+| Tests | Vitest + `@cloudflare/vitest-pool-workers` (real D1 in tests), Playwright for PWA e2e |
+| Tooling | pnpm workspaces, ESLint, Prettier, GitHub Actions CI, Wrangler deploy |
+
+## 4. Data model (D1 / SQLite)
+
+All timestamps are UTC ISO-8601 strings or epoch ms; conversion to the User's time zone happens at the edges.
+
+```mermaid
+erDiagram
+  users ||--o{ passkeys : has
+  users ||--o{ recovery_codes : has
+  users ||--o{ sessions : has
+  users ||--o{ tracked_shows : tracks
+  users ||--o{ watch_states : marks
+  users ||--o| telegram_links : "linked chat"
+  users ||--o| trakt_accounts : "linked trakt"
+  users ||--o{ alerts : receives
+  users ||--o{ trakt_outbox : queues
+  users ||--o{ sync_issues : has
+  shows ||--o{ episodes : has
+  shows ||--o{ tracked_shows : "tracked as"
+  episodes ||--o{ watch_states : "marked in"
+  alerts ||--o{ alert_episodes : covers
+  episodes ||--o{ alert_episodes : "alerted in"
+```
+
+### User-owned tables (every row has `user_id`)
+
+| Table | Key columns |
+|---|---|
+| `users` | `id`, `display_name`, `time_zone` (default `America/Argentina/Buenos_Aires`), `locale` (`es-AR`), `quiet_start` (`00:00`), `quiet_end` (`08:00`), `digest_enabled`, `channels` (JSON: `["telegram"]`), `created_at` |
+| `passkeys` | `id`, `user_id`, `credential_id` (unique), `public_key`, `sign_count`, `transports`, `nickname`, `created_at`, `last_used_at` |
+| `recovery_codes` | `user_id`, `code_hash` (SHA-256), `used_at` |
+| `sessions` | `id_hash` (PK, SHA-256 of cookie token), `user_id`, `expires_at`, `user_agent` |
+| `tracked_shows` | PK(`user_id`, `show_id`), `status` (`watching`\|`plan_to_watch`\|`paused`\|`dropped`), `added_at`, `status_changed_at` |
+| `watch_states` | PK(`user_id`, `episode_id`), `watched` (bool), `first_watched_at`, `changed_at`, `source` (`app`\|`telegram`\|`trakt`\|`import`) |
+| `applied_ops` | PK(`user_id`, `op_id`), `applied_at` — dedupes client operations (TTL 30 days) |
+| `telegram_links` | PK `user_id`, `chat_id` (unique), `linked_at` |
+| `telegram_link_codes` | `code_hash`, `user_id`, `expires_at`, `used_at` |
+| `trakt_accounts` | PK `user_id`, `trakt_user_slug`, `access_token_enc`, `refresh_token_enc`, `expires_at`, `history_cursor`, `last_activities_episodes_at`, `last_reconcile_at` |
+| `trakt_outbox` | `id`, `user_id`, `episode_id`, `action` (`add`\|`remove`), `changed_at`, `status` (`pending`\|`done`\|`failed`), `attempts`, `next_attempt_at`, `last_error` |
+| `sync_issues` | `id`, `user_id`, `kind` (`show_not_matched`\|`episode_not_matched`), `external_ref` (JSON), `details`, `created_at`, `resolved_at` |
+| `alerts` | `id`, `user_id`, `kind` (`new_episode`\|`postponement`\|`digest`\|`system`), `channel`, `deliver_after`, `status` (`pending`\|`sent`\|`failed`), `attempts`, `sent_at`, `external_message_id` |
+| `alert_episodes` | PK(`alert_id`, `episode_id`); unique index on (`user_id`, `episode_id`, `kind`) for `new_episode` so an Episode is alerted once per User |
+| `push_subscriptions` (phase 3) | `id`, `user_id`, `endpoint` (unique), `p256dh`, `auth`, `created_at` |
+
+### Shared Catalog tables (no `user_id`; reference data)
+
+| Table | Key columns |
+|---|---|
+| `shows` | `id`, `tvmaze_id` (unique), `tvdb_id`, `imdb_id`, `trakt_id`, `name`, `status` (running/ended), `network_country`, `network_time_zone`, `poster_url`, `background_url`, `catalog_updated_at` (TVmaze `updated`), `refreshed_at` |
+| `episodes` | `id`, `show_id`, `tvmaze_id` (unique), `season`, `number`, `name`, `air_date`, `airstamp`, `air_precision` (`exact`\|`date`\|`none`), `aired_at` (computed effective instant, indexed), `runtime`, `is_special` |
+| `episode_air_history` | `episode_id`, `previous_aired_at`, `new_aired_at`, `detected_at` — used for Postponement Notices |
+
+### Operational tables
+
+| Table | Purpose |
+|---|---|
+| `job_state` | PK `job`; `cursor`, `last_success_at`, `consecutive_failures`, `last_error`, `last_self_alert_at` |
+| `telegram_updates` | PK `update_id`, `processed_at` (TTL 7 days) |
+
+## 5. Data isolation
+
+The main defence against leaks between Users is structural:
+
+1. **Repositories require `userId`**. Every user-owned repository method signature starts with `userId: UserId` (a branded type obtainable only from an authenticated session or a Linked Chat lookup). There is no method that queries user-owned tables without it.
+2. **Routes never accept a user id** from path, query or body.
+3. **Composite keys**: user-owned tables use `(user_id, …)` primary keys, so an Episode id from another User's request still only touches the caller's rows.
+4. **Bot**: every update resolves `chat_id → user_id` via `telegram_links`; unknown chats only get `/start` and `/link`. Callback data is `v1:<action>:<entityId>:<hmac8>` (≤ 64 bytes), where the HMAC covers `chat_id`, so a forwarded button cannot act for another chat.
+5. **Isolation test suite**: a table-driven test creates Users A and B and calls every endpoint and bot action as A against B's entities, expecting 404 and no state change.
+6. **Secrets** (`SESSION_SECRET`, `TOKEN_ENCRYPTION_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TRAKT_CLIENT_ID/SECRET`, `HEALTHCHECK_URL`, `VAPID_*`) are Wrangler secrets.
+7. **Web hardening**: strict CSP, `SameSite=Lax` cookie plus `Origin` check on state-changing requests, rate limiting on auth endpoints (D1 counter), no third-party scripts.
+
+## 6. HTTP API (Hono, JSON, all under `/api`, all authenticated unless noted)
+
+| Method & path | Purpose |
+|---|---|
+| `POST /auth/passkey/register/options`, `POST /auth/passkey/register/verify` | Register passkey (first one only via a bootstrap token printed at deploy; later ones require a session) |
+| `POST /auth/passkey/login/options`, `POST /auth/passkey/login/verify` | Sign in (public) |
+| `POST /auth/recovery` | Sign in with a recovery code (public, rate-limited) |
+| `POST /auth/logout` | End session |
+| `GET /me`, `PATCH /me/settings` | Profile, time zone, quiet hours, digest, channels |
+| `GET /catalog/search?q=` | Search TVmaze (proxied, cached 1 h) |
+| `GET /shows?status=` | Tracked Shows with Next Episode and unwatched count |
+| `PUT /shows/:showId` | Track/update status `{ status }` (idempotent upsert; fetches Catalog on first add) |
+| `DELETE /shows/:showId` | Untrack |
+| `GET /shows/:showId` | Show detail: seasons, episodes, watch states |
+| `GET /backlog` | Backlog grouped by Show |
+| `GET /upcoming?days=14` | Upcoming Episodes |
+| `POST /watch-states` | Batch of ops `{ ops: [{ opId, episodeId, watched, changedAt }] }` — used for single toggles, "up to here", season, and the offline queue |
+| `POST /telegram/link-code` | Generate a one-time link code |
+| `DELETE /telegram/link` | Unlink chat |
+| `GET /trakt/oauth/start`, `GET /trakt/oauth/callback` | Link Trakt |
+| `POST /trakt/import` (preview) / `POST /trakt/import/confirm` | Import history |
+| `POST /trakt/reimport`, `DELETE /trakt/link` | Re-import, unlink |
+| `GET /sync-issues` | "Not matched" report |
+| `GET /system/status` | Job health for Settings |
+| `GET /export` | Full JSON export |
+| `DELETE /me` | Delete account (requires fresh passkey assertion) |
+| `POST /telegram/webhook` (public) | Telegram updates; requires `X-Telegram-Bot-Api-Secret-Token` |
+
+## 7. Idempotency rules
+
+| Path | Rule |
+|---|---|
+| `POST /watch-states` | Each op has a client-generated `opId` (UUID). Seen `opId` → skipped. Otherwise **last-write-wins on `changedAt`** against `watch_states.changed_at`. Ops always carry the explicit target state and an explicit episode list (never "toggle" or "up to here" semantics on the server). |
+| `PUT /shows/:id` | Upsert; same body twice = same state. |
+| Telegram webhook | Insert `update_id` into `telegram_updates` first; conflict → return 200 and do nothing. Respond 200 quickly; heavy work stays bounded. |
+| Telegram callback buttons | Map to the same `watch-states` service with `opId = "tg:" + callback_query.id`. |
+| Trakt push (`add`) | Not idempotent on Trakt's side (multiple plays). Outbox item → on retry, first `GET /sync/history/episodes/:traktId` for that user; if already present at/after `changed_at`, mark done without posting. |
+| Trakt push (`remove`) | Idempotent. |
+| Trakt pull | Applying a remote change equal to local state is a no-op; LWW on timestamps. |
+| Catalog refresh | Upserts keyed by `tvmaze_id`. |
+| Alerts | At-least-once: alert row is created `pending` (unique per user/episode/kind), sent, then marked `sent` with the Telegram `message_id`. A crash between send and mark may resend once. |
+
+## 8. Scheduled jobs
+
+Free tier constraints: 5 Cron Triggers per account, **10 ms CPU** and **50 subrequests** per invocation (network wait does not count as CPU). Design consequence: one Cron Trigger every 5 minutes runs a **dispatcher** that executes small, cursor-based steps until a budget (≈ 40 subrequests, ≈ 7 ms CPU estimate) is spent; unfinished work resumes on the next tick. If measured CPU proves too tight, the fallback is Workers Paid ($5/month) with no code changes.
+
+Cron: `*/5 * * * *`. The dispatcher runs, in priority order:
+
+| Step | Frequency | What it does |
+|---|---|---|
+| 1. `deliverAlerts` | every tick | Send `pending` alerts with `deliver_after <= now` (Quiet Hours resolved at creation). Group by User into one message per Release Batch. Mark sent. |
+| 2. `detectAired` | every tick | For Episodes whose `aired_at` is in `(last_run, now]`: for each User tracking the Show as Watching and not having the Episode Watched → create `new_episode` alert (unique constraint absorbs re-runs). `deliver_after` = now or end of Quiet Hours. Specials excluded. |
+| 3. `traktPush` | every tick | Process up to N outbox items with backoff (1 m, 5 m, 30 m, 2 h, 12 h). |
+| 4. `traktPull` | every 15 min per User | `GET /sync/last_activities`; if `episodes.watched_at` changed → `GET /sync/history/episodes?start_at=cursor` (paginated across ticks) → apply LWW. |
+| 5. `catalogRefresh` | hourly + on demand | `GET /updates/shows?since=day` once; for each tracked Show whose TVmaze `updated` > ours, `GET /shows/:id?embed=episodes` (one Show per subrequest, cursor across ticks). Recompute `aired_at`; record changes in `episode_air_history`; if an already-alerted Episode moved later → `postponement` alert. Shows that are tracked but not yet refreshed in 24 h are refreshed regardless. |
+| 6. `traktReconcile` | daily 05:00 ART per User | `GET /sync/watched/shows` (paginated if needed) and diff (ADR 0004). |
+| 7. `weeklyDigest` | Mondays 09:00 per User TZ | Create a `digest` alert. |
+| 8. `housekeeping` | daily | Purge expired sessions, link codes, `telegram_updates`, `applied_ops`. |
+
+After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a step's 3rd consecutive failure enqueue a `system` alert to the Owner (rate-limited to 1/hour/job).
+
+**Air time computation** (`packages/shared/src/domain/airedAt.ts`, pure):
+- `airstamp` present → `aired_at = airstamp`, precision `exact`.
+- only `airdate` → `aired_at = airdate 23:59:59` in `network_time_zone` (or the web channel's country zone), precision `date`.
+- neither → `aired_at = null`, precision `none`.
+
+**Quiet Hours** (`deliverAfter(now, user)`, pure): if `now` in the User's local window `[quiet_start, quiet_end)`, return today's/tomorrow's `quiet_end` in the User's zone, else `now`.
+
+## 9. Telegram bot
+
+- Webhook registered with `setWebhook(url, secret_token, allowed_updates=["message","callback_query"])`.
+- Router in `http/telegram.ts` → `services/bot/*`. Messages rendered from templates in `es-AR`.
+- Commands: `/start`, `/link <code>`, `/next`, `/backlog`, `/upcoming`, `/search <q>`, `/shows`, `/help`.
+- Callback actions (`v1:<a>:<id>:<hmac8>`): `w` watched, `u` unwatched, `t` mark up to here, `s<status>` change status, `a` add show, `l` list batch episodes, `p<page>` paginate.
+- After a callback, the original message is edited (e.g. "✅ Visto" → "↩️ Desmarcar") so the chat reflects the current state.
+
+## 10. PWA
+
+- React SPA, routes: `/` (Pendientes), `/proximos`, `/series`, `/series/:id`, `/buscar`, `/ajustes`.
+- TanStack Query for server state; optimistic updates on watch-state mutations with rollback on error.
+- `vite-plugin-pwa`: precache app shell; runtime cache `GET /api/backlog|upcoming|shows*` with stale-while-revalidate for offline read-only.
+- Phase 3: IndexedDB op queue flushed on `online` / app focus; Web Push subscription in Settings with iOS install guidance.
+- Theme follows `prefers-color-scheme`; design tokens in CSS variables. See [`design.md`](design.md).
+
+## 11. External APIs and limits
+
+| Service | Auth | Limits / notes |
+|---|---|---|
+| TVmaze | none | ~20 calls / 10 s per IP; cache aggressively; use `/updates/shows` for incremental refresh. Attribution required (CC BY-SA). |
+| Trakt | OAuth app (client id/secret) | Rate limits on authed GET/POST; access tokens expire, refresh proactively. Watched endpoints are moving to pagination: client must follow pagination headers. |
+| Telegram Bot API | bot token | ~30 msgs/s global, 1 msg/s per chat; ample for one User. |
+| Healthchecks.io | ping URL | Free tier: 20 checks. |
+| Cloudflare free | — | 100k requests/day, 10 ms CPU/invocation, 50 subrequests/invocation, 5 Cron Triggers, D1 5 GB with daily row read/write quotas. |
+
+## 12. Testing strategy
+
+- **Domain (unit)**: `airedAt`, `deliverAfter`, `nextEpisode`, `backlog`, `releaseBatches`, LWW merge, reconcile diff, callback HMAC. Table-driven with edge cases (DST in network zone, date-only, specials, season drops).
+- **Integration** (Workers pool + real D1): every route; isolation suite; webhook dedupe; outbox retry with Trakt "already present"; job steps with fake providers and a fake clock; budget exhaustion and cursor resume.
+- **Contract**: recorded fixtures for TVmaze and Trakt responses.
+- **E2E** (Playwright, WebKit + Chromium): sign-in with virtual authenticator, add show, mark watched, offline read.
+
+## 13. Risks
+
+| Risk | Mitigation |
+|---|---|
+| 10 ms CPU limit exceeded by large payloads | Budgeted steps; measure in staging; fallback Workers Paid ($5/mo). |
+| TVmaze lacks a Show / wrong air time | `CatalogProvider` interface; TMDB provider later; manual override of air time per Show (phase 3). |
+| Trakt API/terms change for free apps | Sync is isolated behind `TraktClient`; app keeps working standalone. |
+| iOS Web Push only when installed; no action buttons | Telegram stays the primary channel. |
+| Duplicate Trakt plays | Outbox pre-check before retry. |

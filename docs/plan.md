@@ -1,0 +1,89 @@
+# Delivery Plan — TV Episode Tracker
+
+Status: agreed · Last updated: 2026-12-05
+Inputs: [`spec.md`](spec.md), [`architecture.md`](architecture.md), [`design.md`](design.md), [`adr/`](adr/).
+
+Approach: vertical slices, test-first for domain rules and isolation. Each phase ends deployable. Estimates assume one developer part-time and are indicative.
+
+## Phase 0 — Foundations (≈ 2–3 days)
+
+- [ ] Monorepo: pnpm workspaces (`apps/worker`, `apps/web`, `packages/shared`), TS strict, ESLint, Prettier.
+- [ ] Cloudflare account; Worker + D1 (`staging`, `production`) + Pages project; `wrangler.toml`; secrets set.
+- [ ] Drizzle schema + first migration (users, passkeys, recovery_codes, sessions, shows, episodes, tracked_shows, watch_states, applied_ops, job_state).
+- [ ] Vitest with `@cloudflare/vitest-pool-workers`; GitHub Actions: lint, typecheck, test, deploy to staging on `main`.
+- [ ] `UserId` branded type + repository base that requires it; isolation test harness (Users A/B fixture).
+- **Exit**: empty Hono app and PWA shell deployed to staging; CI green.
+
+## Phase 1 — MVP: track, mark, alert via Telegram (≈ 2–3 weeks)
+
+### 1a. Auth
+- [ ] Passkey registration (bootstrap token for the first one) and login; sessions; logout.
+- [ ] Recovery codes (generate, hash, use once).
+- [ ] Origin check, CSP, rate limit on auth routes.
+
+### 1b. Catalog & tracking
+- [ ] `CatalogProvider` + TVmaze implementation (search, show with episodes, updates) with fixtures.
+- [ ] Domain: `airedAt`, `nextEpisode`, `backlog`, `releaseBatches` (unit tests first).
+- [ ] Endpoints: search, track/untrack/status, show detail, backlog, upcoming.
+- [ ] `POST /watch-states` with opId dedupe + LWW; "previous N" prompt support; season / up-to-here.
+- [ ] Isolation tests for all of the above.
+
+### 1c. PWA screens
+- [ ] App shell, tab bar, theming tokens (light/dark), sign-in screen.
+- [ ] Pendientes with optimistic "Visto" + undo; Show detail; Mis series + search/add sheet; Próximos.
+- [ ] Ajustes: account, passkeys, quiet hours, digest toggle.
+- [ ] `vite-plugin-pwa`: manifest, icons, offline read-only cache.
+
+### 1d. Telegram
+- [ ] Bot created with BotFather; webhook with secret token; `telegram_updates` dedupe.
+- [ ] Link flow (one-time code, `/link`, deep link); unlinked-chat guard; unlink in Ajustes.
+- [ ] Callback data HMAC; `✅ Visto` / `↩️ Desmarcar` editing the message.
+- [ ] Commands: `/next`, `/backlog`, `/upcoming`, `/search`, `/shows`, `/help`.
+
+### 1e. Scheduler & alerts
+- [ ] Dispatcher with budget + cursors; `job_state`.
+- [ ] `catalogRefresh` (updates endpoint + per-show refresh, `episode_air_history`).
+- [ ] `detectAired` → alerts with Quiet Hours; `deliverAlerts` (Release Batch grouping, at-least-once).
+- [ ] Postponement Notices; Weekly Digest.
+- [ ] Healthchecks.io ping + self-alert after 3 failures; system status in Ajustes.
+- [ ] Measure CPU/subrequests per tick in staging; tune budgets.
+
+- **Exit**: acceptance criteria 1, 3, 4, 5, 6, 8, 9 from the spec pass in production. Owner uses it daily.
+
+## Phase 2 — Trakt Sync (≈ 1–1.5 weeks)
+
+- [ ] Trakt OAuth app; link/unlink; AES-GCM token encryption; proactive refresh.
+- [ ] Matching (TVDB/IMDb → TVmaze; season/number) + `sync_issues` report.
+- [ ] Import preview + confirm; Re-import.
+- [ ] Outbox push with backoff and pre-check before retrying `add`.
+- [ ] Pull via `last_activities` + paginated history; daily reconcile with removals (ADR 0004).
+- [ ] Integration tests with recorded Trakt fixtures, including duplicate-play prevention.
+- **Exit**: acceptance criteria 2 and 7 pass.
+
+## Phase 3 — Offline queue, Web Push, data rights (≈ 1–1.5 weeks)
+
+- [ ] IndexedDB op queue, flush on focus/online, pending indicators (FR-27).
+- [ ] Web Push: VAPID keys, subscription management, iOS "add to Home Screen" guidance, notification click → Episode in PWA; channel selection in Ajustes.
+- [ ] Export JSON; delete account with fresh passkey assertion.
+- [ ] Playwright e2e on WebKit + Chromium.
+
+## Phase 4 — Nice to have (backlog, unscheduled)
+
+- [ ] TMDB `CatalogProvider` for Shows TVmaze lacks.
+- [ ] Manual air-time override per Show.
+- [ ] Invite-only additional Users (no schema change needed).
+- [ ] Stats (episodes/hours watched per month).
+
+## Owner setup checklist (things only the Owner can do)
+
+1. Create a Cloudflare account (free) and a GitHub repository.
+2. Create the Telegram bot with @BotFather and keep the token.
+3. Register a Trakt API application (redirect URI = `https://<domain>/api/trakt/oauth/callback`).
+4. Create a Healthchecks.io check (period 5 min, grace 15 min).
+5. Store all secrets with `wrangler secret put` (never in the repo).
+
+## Open risks to watch
+
+- Free-tier CPU budget (fallback: Workers Paid, $5/month).
+- Trakt API changes (pagination of watched endpoints already announced).
+- TVmaze coverage for non-US/UK shows.
