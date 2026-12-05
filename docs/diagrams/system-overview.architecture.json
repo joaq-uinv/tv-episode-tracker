@@ -1,0 +1,268 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "TV Episode Tracker — System Overview",
+    "output": ".archify/architecture-system-overview-20261205-174907/system-overview.html",
+    "quality_profile": "showcase",
+    "locale": "en"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "owner",
+      "type": "external",
+      "label": "Owner",
+      "sublabel": "iPhone + desktop browser",
+      "icon": "person",
+      "pos": [
+        40,
+        200
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "pwa",
+      "type": "frontend",
+      "label": "PWA",
+      "sublabel": "React + Vite, offline read cache",
+      "explanation": "Single-page app served by Cloudflare Pages on the same site as the API, so the session cookie is first-party. Installable on the iPhone Home Screen (required for Web Push in phase 3).",
+      "pos": [
+        270,
+        120
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "telegram",
+      "type": "external",
+      "label": "Telegram",
+      "sublabel": "Bot API + Linked Chat",
+      "pos": [
+        40,
+        400
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "Worker: fetch",
+      "sublabel": "Hono API + bot webhook",
+      "tag": "passkeys · sessions",
+      "explanation": "HTTP entry point of the single Worker script. Routes validate with Zod and authenticate; services hold use cases; repositories are the only layer touching D1 and every method requires the caller's UserId. The Telegram webhook is accepted only with the secret token header and deduplicated by update_id.",
+      "pos": [
+        520,
+        120
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "cron",
+      "type": "backend",
+      "label": "Worker: scheduled",
+      "sublabel": "Cron */5 dispatcher",
+      "tag": "10 ms CPU budget",
+      "explanation": "One Cron Trigger every 5 minutes runs bounded, cursor-based steps: deliver alerts, detect aired episodes, push the Trakt outbox, pull Trakt activity, refresh the catalog, daily reconcile, weekly digest and housekeeping. Unfinished work resumes on the next tick.",
+      "pos": [
+        520,
+        400
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "d1",
+      "type": "database",
+      "label": "D1 (SQLite)",
+      "sublabel": "tracking, alerts, outbox, job state",
+      "explanation": "User-owned tables use (user_id, …) keys; Catalog tables (shows, episodes) are shared reference data. Trakt tokens are stored AES-GCM encrypted.",
+      "pos": [
+        520,
+        260
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "tvmaze",
+      "type": "external",
+      "label": "TVmaze",
+      "sublabel": "Catalog, no API key",
+      "pos": [
+        800,
+        120
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "trakt",
+      "type": "external",
+      "label": "Trakt",
+      "sublabel": "OAuth, watch history",
+      "pos": [
+        800,
+        260
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "hc",
+      "type": "external",
+      "label": "Healthchecks.io",
+      "sublabel": "dead-man's switch",
+      "pos": [
+        800,
+        400
+      ],
+      "size": [
+        170,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Cloudflare free tier",
+      "wraps": [
+        "pwa",
+        "api",
+        "cron",
+        "d1"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "owner-pwa",
+      "from": "owner",
+      "to": "pwa",
+      "label": "browse, mark Watched",
+      "variant": "emphasis"
+    },
+    {
+      "id": "pwa-api",
+      "from": "pwa",
+      "to": "api",
+      "label": "HTTPS /api + cookie",
+      "variant": "emphasis"
+    },
+    {
+      "id": "owner-telegram",
+      "from": "owner",
+      "to": "telegram",
+      "label": "commands, ✅ buttons"
+    },
+    {
+      "id": "telegram-api",
+      "from": "telegram",
+      "to": "api",
+      "label": "webhook + secret",
+      "variant": "security"
+    },
+    {
+      "id": "api-d1",
+      "from": "api",
+      "to": "d1",
+      "label": "SQL scoped by user"
+    },
+    {
+      "id": "cron-d1",
+      "from": "cron",
+      "to": "d1",
+      "label": "jobs, cursors"
+    },
+    {
+      "id": "api-tvmaze",
+      "from": "api",
+      "to": "tvmaze",
+      "label": "search"
+    },
+    {
+      "id": "cron-tvmaze",
+      "from": "cron",
+      "to": "tvmaze",
+      "label": "refresh catalog"
+    },
+    {
+      "id": "api-trakt",
+      "from": "api",
+      "to": "trakt",
+      "label": "link, import"
+    },
+    {
+      "id": "cron-trakt",
+      "from": "cron",
+      "to": "trakt",
+      "label": "push outbox, pull history"
+    },
+    {
+      "id": "cron-telegram",
+      "from": "cron",
+      "to": "telegram",
+      "label": "New Episode Alerts",
+      "variant": "emphasis"
+    },
+    {
+      "id": "cron-hc",
+      "from": "cron",
+      "to": "hc",
+      "label": "ping each tick",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Alert path",
+      "items": [
+        "Cron detects aired Episodes of Watching shows",
+        "Quiet Hours 00:00–08:00 ART delay delivery",
+        "At-least-once delivery via Telegram"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Trakt Sync",
+      "items": [
+        "Outbox push with duplicate-play pre-check",
+        "Pull via last_activities every 15 min",
+        "Daily reconcile applies un-marks"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Isolation",
+      "items": [
+        "Passkeys + HttpOnly session cookie",
+        "Repositories require UserId",
+        "Bot acts only for Linked Chats"
+      ]
+    }
+  ]
+}

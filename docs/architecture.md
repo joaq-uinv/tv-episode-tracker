@@ -5,38 +5,9 @@ Requirements: [`spec.md`](spec.md) · Glossary: [`CONTEXT.md`](../CONTEXT.md) ·
 
 ## 1. Overview
 
-```mermaid
-flowchart LR
-  subgraph Client
-    PWA["PWA (React + Vite)\nSafari iPhone / desktop"]
-    TG["Telegram app"]
-  end
+![System overview: Owner, PWA and Telegram reach a Hono Worker on Cloudflare; a scheduled Worker refreshes TVmaze, syncs Trakt, sends alerts and pings Healthchecks.io; both Workers use D1](diagrams/system-overview.svg)
 
-  subgraph Cloudflare["Cloudflare (free tier)"]
-    Pages["Pages\nstatic PWA"]
-    API["Worker: api\nHono — /api/*, /telegram/webhook"]
-    Cron["Worker: scheduled\nCron Trigger */5"]
-    D1[("D1 (SQLite)")]
-  end
-
-  TVmaze["TVmaze API\n(no key)"]
-  Trakt["Trakt API\n(OAuth)"]
-  TBot["Telegram Bot API"]
-  HC["Healthchecks.io"]
-
-  PWA -->|HTTPS, session cookie| API
-  PWA --- Pages
-  TG --> TBot -->|webhook + secret token| API
-  API --> D1
-  Cron --> D1
-  API --> TVmaze
-  Cron --> TVmaze
-  API --> Trakt
-  Cron --> Trakt
-  Cron --> TBot
-  API --> TBot
-  Cron -->|ping| HC
-```
+_Source: [`diagrams/system-overview.architecture.json`](diagrams/system-overview.architecture.json) (Archify). Regenerate the interactive HTML with `archify finalize architecture` and re-export the SVG after changing it._
 
 A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram webhook) and `scheduled` (Cron). The PWA is served by Cloudflare Pages on the same site (`/` for the app, `/api` routed to the Worker) so the session cookie is first-party.
 
