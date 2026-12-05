@@ -1,0 +1,47 @@
+# Cloudflare Worker: API (/api/*), Telegram webhook and scheduled jobs.
+# The PWA build (apps/web/dist) is served by this same Worker as static assets,
+# so the session cookie stays first-party (see docs/architecture.md §1).
+#
+# D1 database ids are placeholders: replace them with the ids printed by
+#   wrangler d1 create tet-staging
+#   wrangler d1 create tet-production
+name = "tv-episode-tracker"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "../web/dist"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+# Local development (`wrangler dev`, tests).
+[[d1_databases]]
+binding = "DB"
+database_name = "tet-local"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[env.staging]
+name = "tv-episode-tracker-staging"
+
+[env.staging.triggers]
+crons = ["*/5 * * * *"]
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "tet-staging"
+database_id = "00000000-0000-0000-0000-000000000001"
+migrations_dir = "migrations"
+
+[env.production]
+name = "tv-episode-tracker"
+
+[env.production.triggers]
+crons = ["*/5 * * * *"]
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "tet-production"
+database_id = "00000000-0000-0000-0000-000000000002"
+migrations_dir = "migrations"

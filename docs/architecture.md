@@ -9,7 +9,7 @@ Requirements: [`spec.md`](spec.md) · Glossary: [`CONTEXT.md`](../CONTEXT.md) ·
 
 _Source: [`diagrams/system-overview.architecture.json`](diagrams/system-overview.architecture.json) (Archify). Regenerate the interactive HTML with `archify finalize architecture` and re-export the SVG after changing it._
 
-A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram webhook) and `scheduled` (Cron). The PWA is served by Cloudflare Pages on the same site (`/` for the app, `/api` routed to the Worker) so the session cookie is first-party.
+A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram webhook) and `scheduled` (Cron). The same Worker serves the built PWA as static assets (`/` and every non-API path), and runs its own code first only for `/api/*`, so app and API share one hostname and the session cookie is first-party ([ADR 0005](adr/0005-worker-static-assets-instead-of-pages.md); the diagram above still shows Pages and needs regenerating).
 
 ## 2. Repository layout
 
@@ -52,7 +52,7 @@ Layering rule: `http` → `services` → `repositories`/`providers`. Routes do v
 | Watch history | Trakt API ([ADR 0004](adr/0004-two-way-trakt-sync.md)) |
 | Notifications | Telegram Bot API (MVP); Web Push with VAPID via a WebCrypto-based library (phase 3) |
 | Monitoring | Healthchecks.io (dead-man's switch) + bot self-alerts |
-| Tests | Vitest + `@cloudflare/vitest-pool-workers` (real D1 in tests), Playwright for PWA e2e |
+| Tests | Vitest + `@cloudflare/vitest-plugin` (real D1 in tests), Playwright for PWA e2e |
 | Tooling | pnpm workspaces, ESLint, Prettier, GitHub Actions CI, Wrangler deploy |
 
 ## 4. Data model (D1 / SQLite)
@@ -222,7 +222,7 @@ After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a ste
 ## 12. Testing strategy
 
 - **Domain (unit)**: `airedAt`, `deliverAfter`, `nextEpisode`, `backlog`, `releaseBatches`, LWW merge, reconcile diff, callback HMAC. Table-driven with edge cases (DST in network zone, date-only, specials, season drops).
-- **Integration** (Workers pool + real D1): every route; isolation suite; webhook dedupe; outbox retry with Trakt "already present"; job steps with fake providers and a fake clock; budget exhaustion and cursor resume.
+- **Integration** (Workers Vitest plugin + real D1): every route; isolation suite; webhook dedupe; outbox retry with Trakt "already present"; job steps with fake providers and a fake clock; budget exhaustion and cursor resume.
 - **Contract**: recorded fixtures for TVmaze and Trakt responses.
 - **E2E** (Playwright, WebKit + Chromium): sign-in with virtual authenticator, add show, mark watched, offline read.
 

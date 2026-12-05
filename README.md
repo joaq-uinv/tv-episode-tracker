@@ -1,8 +1,18 @@
 # TV Episode Tracker
 
-Personal tracker for TV shows: watched/unwatched episodes, reliable new-episode alerts (Telegram first, Web Push later) and two-way Trakt sync. Runs on free tiers (Cloudflare Workers + D1 + Pages).
+Personal tracker for TV shows: watched/unwatched episodes, reliable new-episode alerts (Telegram first, Web Push later) and two-way Trakt sync. Runs on free tiers (Cloudflare Workers + D1).
 
-Status: design phase — no code yet.
+Status: Phase 0 (foundations).
+
+## Development
+
+Requires Node 22+ and pnpm 10 (`corepack enable`).
+
+- `pnpm install`
+- `pnpm test` · `pnpm lint` · `pnpm typecheck` · `pnpm format:check`
+- `pnpm --filter @tet/worker db:migrate:local` then `pnpm --filter @tet/worker dev` (API on :8787)
+- `pnpm --filter @tet/web dev` (PWA, proxies `/api` to :8787)
+- After changing `apps/worker/src/db/schema.ts`: `pnpm --filter @tet/worker db:generate`
 
 - Glossary: [`CONTEXT.md`](CONTEXT.md)
 - Spec: [`docs/spec.md`](docs/spec.md)

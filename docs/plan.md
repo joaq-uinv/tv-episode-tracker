@@ -11,12 +11,13 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 
 ## Phase 0 — Foundations (≈ 2–3 days)
 
-- [ ] Monorepo: pnpm workspaces (`apps/worker`, `apps/web`, `packages/shared`), TS strict, ESLint, Prettier.
-- [ ] Cloudflare account; Worker + D1 (`staging`, `production`) + Pages project; `wrangler.toml`; secrets set.
-- [ ] Drizzle schema + first migration (users, passkeys, recovery_codes, sessions, shows, episodes, tracked_shows, watch_states, applied_ops, job_state).
+- [x] Monorepo: pnpm workspaces (`apps/worker`, `apps/web`, `packages/shared`), TS strict, ESLint, Prettier.
+- [x] `wrangler.toml` with `staging`/`production` environments; the Worker also serves the PWA as static assets (ADR 0005).
+- [ ] Owner: Cloudflare account, `wrangler d1 create` for staging and production (put the ids in `wrangler.toml`), API token, then repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and variable `DEPLOY_ENABLED=true`.
+- [x] Drizzle schema + first migration (users, passkeys, recovery_codes, sessions, shows, episodes, tracked_shows, watch_states, applied_ops, job_state).
 - [ ] Protect `main` on GitHub so changes land only through pull requests (branch protection or a ruleset; on a private repository this needs a paid GitHub plan, otherwise the rule stays a convention).
-- [ ] Vitest with `@cloudflare/vitest-pool-workers`; GitHub Actions: lint, typecheck, test, deploy to staging on `main`.
-- [ ] `UserId` branded type + repository base that requires it; isolation test harness (Users A/B fixture).
+- [x] Vitest with `@cloudflare/vitest-plugin` (successor of `vitest-pool-workers`); GitHub Actions: lint, format, typecheck, test, build; deploy to staging on `main` once enabled.
+- [x] `UserId` branded type + repository base that requires it; isolation test harness (Users A/B fixture); ESLint forbids minting or casting a `UserId` outside `src/security/**`.
 - **Exit**: empty Hono app and PWA shell deployed to staging; CI green.
 
 ## Phase 1 — MVP: track, mark, alert via Telegram (≈ 2–3 weeks)
