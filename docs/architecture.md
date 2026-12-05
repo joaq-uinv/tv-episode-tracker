@@ -19,7 +19,7 @@ A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram we
 ├── docs/ (spec, architecture, design, plan, adr/)
 ├── packages/
 │   └── shared/            # Zod schemas, DTO types, domain rules shared by client & server
-│       └── src/domain/    # pure functions: airedAt(), nextEpisode(), backlog(), releaseBatches()
+│       └── src/domain/    # pure functions: airedAt(), nextEpisode(), backlog(), releaseBatches() (from Phase 1)
 ├── apps/
 │   ├── worker/            # Hono API, Telegram webhook, scheduled jobs
 │   │   ├── src/
@@ -100,6 +100,8 @@ erDiagram
 
 ### Shared Catalog tables (no `user_id`; reference data)
 
+Catalog rows that a User tracks or has marked are never deleted: foreign keys from user-owned tables use `NO ACTION`, so such a delete fails, and a Catalog refresh updates rows in place. Enum-like columns (`status`, `source`, `air_precision`) also carry `CHECK` constraints.
+
 | Table | Key columns |
 |---|---|
 | `shows` | `id`, `tvmaze_id` (unique), `tvdb_id`, `imdb_id`, `trakt_id`, `name`, `status` (running/ended), `network_country`, `network_time_zone`, `poster_url`, `background_url`, `catalog_updated_at` (TVmaze `updated`), `refreshed_at` |
@@ -117,7 +119,7 @@ erDiagram
 
 The main defence against leaks between Users is structural:
 
-1. **Repositories require `userId`**. Every user-owned repository method signature starts with `userId: UserId` (a branded type obtainable only from an authenticated session or a Linked Chat lookup). There is no method that queries user-owned tables without it.
+1. **Repositories require `userId`**. Every user-owned repository method signature starts with `userId: UserId` (a branded type declared in `repositories/userId.ts` and minted only by `security/mintUserId.ts`, from an authenticated session or a Linked Chat lookup). ESLint forbids importing the minter or casting to `UserId` outside `src/security/**`, and type-aware rules stop `any` values (such as an unparsed request body) from flowing into it. There is no method that queries user-owned tables without it.
 2. **Routes never accept a user id** from path, query or body.
 3. **Composite keys**: user-owned tables use `(user_id, …)` primary keys, so an Episode id from another User's request still only touches the caller's rows.
 4. **Bot**: every update resolves `chat_id → user_id` via `telegram_links`; unknown chats only get `/start` and `/link`. Callback data is `v1:<action>:<entityId>:<hmac8>` (≤ 64 bytes), where the HMAC covers `chat_id`, so a forwarded button cannot act for another chat.
@@ -157,7 +159,7 @@ The main defence against leaks between Users is structural:
 
 | Path | Rule |
 |---|---|
-| `POST /watch-states` | Each op has a client-generated `opId` (UUID). Seen `opId` → skipped. Otherwise **last-write-wins on `changedAt`** against `watch_states.changed_at`. Ops always carry the explicit target state and an explicit episode list (never "toggle" or "up to here" semantics on the server). |
+| `POST /watch-states` | Each op has a client-generated `opId` (UUID). Seen `opId` → skipped. Otherwise **last-write-wins on `changedAt`** against `watch_states.changed_at`; a change with an equal `changedAt` counts as already applied, and `first_watched_at` always keeps the earliest Watched time, even from a change that loses. The service clamps a client `changedAt` to at most the server's now plus 5 minutes, so a device with a wrong clock cannot freeze an Episode's state. Ops always carry the explicit target state and an explicit episode list (never "toggle" or "up to here" semantics on the server). |
 | `PUT /shows/:id` | Upsert; same body twice = same state. |
 | Telegram webhook | Insert `update_id` into `telegram_updates` first; conflict → return 200 and do nothing. Respond 200 quickly; heavy work stays bounded. |
 | Telegram callback buttons | Map to the same `watch-states` service with `opId = "tg:" + callback_query.id`. |

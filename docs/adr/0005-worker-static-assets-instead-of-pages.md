@@ -8,4 +8,6 @@ We serve the built PWA (`apps/web/dist`) as static assets of the same Worker (`[
 
 - No Pages project to create; the Worker deploy ships both the API and the PWA.
 - Moving to a custom domain later needs no architecture change.
+- API and PWA deploy together: rolling back a bad API deploy also rolls back the PWA, and vice versa.
+- Only `/api/*` runs Worker code first; any other path is answered by the assets (with the SPA fallback), so new Worker routes must live under `/api`.
 - The system overview diagram (`docs/diagrams/system-overview.*`) still shows Pages and must be regenerated.

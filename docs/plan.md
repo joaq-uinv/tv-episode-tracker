@@ -17,7 +17,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Drizzle schema + first migration (users, passkeys, recovery_codes, sessions, shows, episodes, tracked_shows, watch_states, applied_ops, job_state).
 - [ ] Protect `main` on GitHub so changes land only through pull requests (branch protection or a ruleset; on a private repository this needs a paid GitHub plan, otherwise the rule stays a convention).
 - [x] Vitest with `@cloudflare/vitest-plugin` (successor of `vitest-pool-workers`); GitHub Actions: lint, format, typecheck, test, build; deploy to staging on `main` once enabled.
-- [x] `UserId` branded type + repository base that requires it; isolation test harness (Users A/B fixture); ESLint forbids minting or casting a `UserId` outside `src/security/**`.
+- [x] `UserId` branded type + repository base that requires it; isolation test harness (Users A/B fixture); ESLint forbids importing the minter or casting to `UserId` outside `src/security/**`, and type-aware rules block `any` values from reaching it.
 - **Exit**: empty Hono app and PWA shell deployed to staging; CI green.
 
 ## Phase 1 — MVP: track, mark, alert via Telegram (≈ 2–3 weeks)

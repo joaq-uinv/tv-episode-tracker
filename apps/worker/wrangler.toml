@@ -5,7 +5,8 @@
 # D1 database ids are placeholders: replace them with the ids printed by
 #   wrangler d1 create tet-staging
 #   wrangler d1 create tet-production
-name = "tv-episode-tracker"
+# The top-level config is for local development only; deploy with --env.
+name = "tv-episode-tracker-dev"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 compatibility_flags = ["nodejs_compat"]

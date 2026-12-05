@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "fad15e32-dbdd-44a7-8f8a-2f7e1721f1f0",
+  "id": "769ca170-731e-4717-928c-6edd8460c9e3",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "applied_ops": {
@@ -189,7 +189,12 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "checkConstraints": {}
+      "checkConstraints": {
+        "episodes_air_precision_check": {
+          "name": "episodes_air_precision_check",
+          "value": "\"air_precision\" in ('exact', 'date', 'none')"
+        }
+      }
     },
     "job_state": {
       "name": "job_state",
@@ -611,7 +616,15 @@
           "default": "(cast(unixepoch('subsecond') * 1000 as integer))"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "tracked_shows_show_idx": {
+          "name": "tracked_shows_show_idx",
+          "columns": [
+            "show_id"
+          ],
+          "isUnique": false
+        }
+      },
       "foreignKeys": {
         "tracked_shows_user_id_users_id_fk": {
           "name": "tracked_shows_user_id_users_id_fk",
@@ -650,7 +663,12 @@
         }
       },
       "uniqueConstraints": {},
-      "checkConstraints": {}
+      "checkConstraints": {
+        "tracked_shows_status_check": {
+          "name": "tracked_shows_status_check",
+          "value": "\"status\" in ('watching', 'plan_to_watch', 'paused', 'dropped')"
+        }
+      }
     },
     "users": {
       "name": "users",
@@ -778,7 +796,15 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "watch_states_episode_idx": {
+          "name": "watch_states_episode_idx",
+          "columns": [
+            "episode_id"
+          ],
+          "isUnique": false
+        }
+      },
       "foreignKeys": {
         "watch_states_user_id_users_id_fk": {
           "name": "watch_states_user_id_users_id_fk",
@@ -817,7 +843,12 @@
         }
       },
       "uniqueConstraints": {},
-      "checkConstraints": {}
+      "checkConstraints": {
+        "watch_states_source_check": {
+          "name": "watch_states_source_check",
+          "value": "\"source\" in ('app', 'telegram', 'trakt', 'import')"
+        }
+      }
     }
   },
   "views": {},

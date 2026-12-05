@@ -40,23 +40,32 @@ export function watchStatesRepository(db: Db) {
 
     /**
      * Applies a change with last-write-wins on changedAt (architecture §7).
-     * A change older than, or as old as, the stored one is ignored, so
-     * replaying it is a no-op. firstWatchedAt keeps the earliest Watched time.
+     * A change older than, or as old as, the stored one leaves watched,
+     * changedAt and source alone, so replaying it is a no-op. firstWatchedAt
+     * always keeps the earliest Watched time seen, even from a change that
+     * loses on changedAt (e.g. an older Trakt play arriving late).
      */
     async apply(userId: UserId, change: WatchChange): Promise<void> {
-      const firstWatchedAt = change.watched ? change.changedAt : null;
+      const { episodeId, watched, changedAt, source } = change;
+      const newer = sql`excluded.changed_at > ${watchStates.changedAt}`;
       await db
         .insert(watchStates)
-        .values({ userId, ...change, firstWatchedAt })
+        .values({
+          userId,
+          episodeId,
+          watched,
+          changedAt,
+          source,
+          firstWatchedAt: watched ? changedAt : null,
+        })
         .onConflictDoUpdate({
           target: [watchStates.userId, watchStates.episodeId],
           set: {
-            watched: sql`excluded.watched`,
-            changedAt: sql`excluded.changed_at`,
-            source: sql`excluded.source`,
+            watched: sql`case when ${newer} then excluded.watched else ${watchStates.watched} end`,
+            source: sql`case when ${newer} then excluded.source else ${watchStates.source} end`,
+            changedAt: sql`max(excluded.changed_at, ${watchStates.changedAt})`,
             firstWatchedAt: sql`coalesce(min(${watchStates.firstWatchedAt}, excluded.first_watched_at), ${watchStates.firstWatchedAt}, excluded.first_watched_at)`,
           },
-          setWhere: sql`excluded.changed_at > ${watchStates.changedAt}`,
         });
     },
   };

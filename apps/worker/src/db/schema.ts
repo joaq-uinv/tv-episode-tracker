@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  check,
   index,
   integer,
   primaryKey,
@@ -9,6 +10,15 @@ import {
 } from 'drizzle-orm/sqlite-core';
 import { SHOW_STATUSES } from '@tet/shared';
 
+/** SQL `"col" in ('a', 'b', …)` for a CHECK constraint mirroring a TypeScript enum. */
+function oneOf(column: { name: string }, values: readonly string[]) {
+  return sql.raw(`"${column.name}" in (${values.map((v) => `'${v}'`).join(', ')})`);
+}
+
+// Catalog rows (shows, episodes) that a User tracks or has marked are never
+// deleted: the foreign keys pointing at them use NO ACTION, so such a delete
+// fails loudly. A Catalog refresh updates rows in place (architecture §4).
+//
 // Timestamps are stored as epoch milliseconds (UTC). Conversion to a User's
 // time zone happens at the edges. See docs/architecture.md §4.
 const now = sql`(cast(unixepoch('subsecond') * 1000 as integer))`;
@@ -121,6 +131,7 @@ export const episodes = sqliteTable(
   (t) => [
     index('episodes_show_idx').on(t.showId, t.season, t.number),
     index('episodes_aired_at_idx').on(t.airedAt),
+    check('episodes_air_precision_check', oneOf(t.airPrecision, AIR_PRECISIONS)),
   ],
 );
 
@@ -141,7 +152,11 @@ export const trackedShows = sqliteTable(
     addedAt: integer('added_at').notNull().default(now),
     statusChangedAt: integer('status_changed_at').notNull().default(now),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.showId] })],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.showId] }),
+    index('tracked_shows_show_idx').on(t.showId),
+    check('tracked_shows_status_check', oneOf(t.status, SHOW_STATUSES)),
+  ],
 );
 
 export const WATCH_SOURCES = ['app', 'telegram', 'trakt', 'import'] as const;
@@ -160,7 +175,11 @@ export const watchStates = sqliteTable(
     changedAt: integer('changed_at').notNull(),
     source: text('source', { enum: WATCH_SOURCES }).notNull(),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.episodeId] })],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.episodeId] }),
+    index('watch_states_episode_idx').on(t.episodeId),
+    check('watch_states_source_check', oneOf(t.source, WATCH_SOURCES)),
+  ],
 );
 
 /** Dedupes client operations by op id (architecture §7). Purged after 30 days. */

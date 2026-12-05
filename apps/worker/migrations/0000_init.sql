@@ -19,7 +19,8 @@ CREATE TABLE `episodes` (
 	`aired_at` integer,
 	`runtime` integer,
 	`is_special` integer DEFAULT false NOT NULL,
-	FOREIGN KEY (`show_id`) REFERENCES `shows`(`id`) ON UPDATE no action ON DELETE cascade
+	FOREIGN KEY (`show_id`) REFERENCES `shows`(`id`) ON UPDATE no action ON DELETE cascade,
+	CONSTRAINT "episodes_air_precision_check" CHECK("air_precision" in ('exact', 'date', 'none'))
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `episodes_tvmaze_id_unique` ON `episodes` (`tvmaze_id`);--> statement-breakpoint
@@ -91,9 +92,11 @@ CREATE TABLE `tracked_shows` (
 	`status_changed_at` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
 	PRIMARY KEY(`user_id`, `show_id`),
 	FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`show_id`) REFERENCES `shows`(`id`) ON UPDATE no action ON DELETE no action
+	FOREIGN KEY (`show_id`) REFERENCES `shows`(`id`) ON UPDATE no action ON DELETE no action,
+	CONSTRAINT "tracked_shows_status_check" CHECK("status" in ('watching', 'plan_to_watch', 'paused', 'dropped'))
 );
 --> statement-breakpoint
+CREATE INDEX `tracked_shows_show_idx` ON `tracked_shows` (`show_id`);--> statement-breakpoint
 CREATE TABLE `users` (
 	`id` text PRIMARY KEY NOT NULL,
 	`display_name` text NOT NULL,
@@ -115,5 +118,8 @@ CREATE TABLE `watch_states` (
 	`source` text NOT NULL,
 	PRIMARY KEY(`user_id`, `episode_id`),
 	FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade,
-	FOREIGN KEY (`episode_id`) REFERENCES `episodes`(`id`) ON UPDATE no action ON DELETE no action
+	FOREIGN KEY (`episode_id`) REFERENCES `episodes`(`id`) ON UPDATE no action ON DELETE no action,
+	CONSTRAINT "watch_states_source_check" CHECK("source" in ('app', 'telegram', 'trakt', 'import'))
 );
+--> statement-breakpoint
+CREATE INDEX `watch_states_episode_idx` ON `watch_states` (`episode_id`);

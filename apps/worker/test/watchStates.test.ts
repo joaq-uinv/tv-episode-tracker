@@ -66,3 +66,57 @@ describe('watchStates.apply (last write wins)', () => {
     });
   });
 });
+
+describe('watchStates.apply (first Watched time)', () => {
+  it('keeps an earlier Watched time from a change that loses on changedAt', async () => {
+    const { repos, b, episodeIds } = await seedTwoUsers();
+    await repos.watchStates.apply(b, {
+      episodeId: episodeIds[1],
+      watched: false,
+      changedAt: 20_000,
+      source: 'app',
+    });
+    // An older Trakt play arrives late: it must not flip the state back to
+    // Watched, but it proves the Episode was first watched at 5_000.
+    await repos.watchStates.apply(b, {
+      episodeId: episodeIds[1],
+      watched: true,
+      changedAt: 5_000,
+      source: 'trakt',
+    });
+    expect(await repos.watchStates.get(b, episodeIds[1])).toMatchObject({
+      watched: false,
+      changedAt: 20_000,
+      source: 'app',
+      firstWatchedAt: 5_000,
+    });
+  });
+
+  it('treats an equal changedAt as already applied', async () => {
+    const { repos, b, episodeIds } = await seedTwoUsers();
+    await repos.watchStates.apply(b, {
+      episodeId: episodeIds[0],
+      watched: false,
+      changedAt: 10_000,
+      source: 'telegram',
+    });
+    expect(await repos.watchStates.get(b, episodeIds[0])).toMatchObject({
+      watched: true,
+      source: 'app',
+    });
+  });
+});
+
+describe('schema constraints', () => {
+  it('rejects a Watch State with an unknown source', async () => {
+    const { b, episodeIds } = await seedTwoUsers();
+    const { env } = await import('cloudflare:workers');
+    await expect(
+      env.DB.prepare(
+        'insert into watch_states (user_id, episode_id, watched, changed_at, source) values (?, ?, 1, 1, ?)',
+      )
+        .bind(b, episodeIds[1], 'scrobbler')
+        .run(),
+    ).rejects.toThrow(/CHECK constraint failed/);
+  });
+});

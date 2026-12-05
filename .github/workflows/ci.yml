@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a run on main: it may be applying migrations or deploying.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   check:
@@ -28,6 +29,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      # Validates wrangler.toml and bundles the Worker with the PWA assets.
+      - run: pnpm --filter @tet/worker exec wrangler deploy --dry-run --env staging
 
   deploy-staging:
     # Enabled once the Owner has created the Cloudflare resources and set the
