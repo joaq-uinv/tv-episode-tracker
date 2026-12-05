@@ -5,11 +5,16 @@ Inputs: [`spec.md`](spec.md), [`architecture.md`](architecture.md), [`design.md`
 
 Approach: vertical slices, test-first for domain rules and isolation. Each phase ends deployable. Estimates assume one developer part-time and are indicative.
 
+## Throughout
+
+- Every pull request passes the adversarial review gate (spec DP-1/DP-2; procedure in [`CLAUDE.md`](../CLAUDE.md), record in the PR template).
+
 ## Phase 0 — Foundations (≈ 2–3 days)
 
 - [ ] Monorepo: pnpm workspaces (`apps/worker`, `apps/web`, `packages/shared`), TS strict, ESLint, Prettier.
 - [ ] Cloudflare account; Worker + D1 (`staging`, `production`) + Pages project; `wrangler.toml`; secrets set.
 - [ ] Drizzle schema + first migration (users, passkeys, recovery_codes, sessions, shows, episodes, tracked_shows, watch_states, applied_ops, job_state).
+- [ ] Protect `main` on GitHub so changes land only through pull requests (branch protection or a ruleset; on a private repository this needs a paid GitHub plan, otherwise the rule stays a convention).
 - [ ] Vitest with `@cloudflare/vitest-pool-workers`; GitHub Actions: lint, typecheck, test, deploy to staging on `main`.
 - [ ] `UserId` branded type + repository base that requires it; isolation test harness (Users A/B fixture).
 - **Exit**: empty Hono app and PWA shell deployed to staging; CI green.
