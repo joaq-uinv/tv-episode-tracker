@@ -6,12 +6,17 @@ Domain language is in `CONTEXT.md`: use its terms in code and docs. Requirements
 
 ## Adversarial review gate
 
-Run this gate before opening a pull request, and again before merging one into `main` (spec DP-1/DP-2):
+Every pull request passes this gate, docs-only and one-line changes included (spec DP-1/DP-2). Run it before opening the PR, and re-run it whenever the branch head moves afterwards: new commits, a rebase, or an update from `main`.
 
-1. Spawn one reviewer subagent with the Agent tool, `model: "sonnet"`, `subagent_type: "general-purpose"`, in the foreground. Give it: the diff against `origin/main`, the requirement or plan item the change implements, and the paths of `CONTEXT.md`, `docs/spec.md` and `docs/architecture.md` to read.
-2. Brief it as an adversary whose goal is to break the change: wrong behaviour on edge cases, one User reaching another User's data, retries that duplicate effects (architecture §7), work that can exceed the free-tier budget (architecture §8), secrets in code, and anything that contradicts the spec, architecture or ADRs. Ask for findings ranked blocking / should-fix / nit, each with a concrete failing scenario and file:line.
-3. Verify each finding yourself against the code before acting on it. Fix the real ones and commit; answer the rest with a reason.
-4. Re-run the reviewer on the new diff while any blocking finding was fixed, until a run returns no blocking findings.
-5. Record the result in the PR description's "Adversarial review" section: reviewed commit SHA and one line per finding with its outcome.
+1. `git fetch origin main`, then write `git diff origin/main...HEAD` to a file in the scratchpad.
+2. Spawn one reviewer with the Agent tool: `model: "sonnet"`, `subagent_type: "general-purpose"`, foreground. Give it the diff file path, the head SHA, the requirement or plan item the change implements, and these paths to read: `CONTEXT.md`, `docs/spec.md`, `docs/architecture.md`, `docs/plan.md`, `docs/adr/`. On a re-run, also give it the previous findings and say which commits are new.
+3. Brief it as an adversary whose goal is to break the change. For code: wrong behaviour on edge cases, one User reaching another User's data, retries that duplicate effects (architecture §7), work that can exceed free-tier limits (architecture §8 and §11), secrets in code. For docs: contradictions between documents, stale cross-references, wording that would mislead an agent. For both: anything that contradicts the spec, architecture or ADRs. Ask for findings ranked **blocking** / **should-fix** / **nit**, each with file:line and a concrete failing scenario.
+4. Verify each finding yourself against the files. Fix the real ones and commit; answer the rest with a reason.
+5. Re-run steps 1–4 on the new head. Stop after the third run that still returns blocking findings, and hand the decision to the Owner.
+6. Open the PR (or update it), then fill its "Adversarial review" section: "Review run on" = the reviewed SHA, "Findings" = one line per finding with its outcome, plus the reviewer's ranked list. Editing the PR description does not move the head and needs no re-run.
 
-The gate is done when the latest reviewed SHA equals the branch head and the section accounts for every finding.
+**Blocking** means the change, if merged, would cause data loss, let one User reach another User's data, duplicate an external effect, break a stated requirement, or contradict the spec, architecture or an ADR. A blocking finding you rebut needs the Owner's sign-off before merge.
+
+If the reviewer cannot be run on a Sonnet model (tool or model unavailable, subagent fails), stop and tell the Owner; the gate passes only with a Sonnet reviewer.
+
+The gate is done when the "Review run on" SHA equals the branch head, every finding has an outcome, and no blocking finding is open without the Owner's sign-off.

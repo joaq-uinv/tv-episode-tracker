@@ -129,6 +129,6 @@ Criteria 2 and 7 belong to phase 2 (Trakt Sync); the rest to the MVP. See [`plan
 
 ## 8. Development process
 
-- **DP-1 Adversarial review**: before opening a pull request, and again before merging one into `main`, the change is reviewed by an independent reviewer subagent running on a Sonnet model, with fresh context. Its brief is adversarial: it tries to break the change (bugs, cross-User data leaks, idempotency violations, free-tier limit overruns, drift from this spec and [`architecture.md`](architecture.md)) rather than confirm it.
-- **DP-2** Every finding is either fixed or answered with a reason; the outcome is recorded in the pull request description under "Adversarial review". A change with an unresolved blocking finding is not merged.
+- **DP-1 Adversarial review**: every pull request, with no exemptions, is reviewed before it is opened and again whenever its branch head moves before merge into `main`; the reviewer is an independent subagent running on a Sonnet model, with fresh context. Its brief is adversarial: it tries to break the change (bugs, cross-User data leaks, idempotency violations, free-tier limit overruns, drift from this spec, [`architecture.md`](architecture.md) and the ADRs) rather than confirm it.
+- **DP-2 Findings**: every finding is either fixed or answered with a reason, and the outcome is recorded in the pull request description under "Adversarial review". A change with an open blocking finding is not merged; a blocking finding the agent rebuts needs the Owner's sign-off. If the reviewer cannot run, the change waits for the Owner.
 - The procedure the coding agent follows lives in [`CLAUDE.md`](../CLAUDE.md).
