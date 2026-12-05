@@ -18,4 +18,5 @@
 - Reviewer model: <!-- e.g. Sonnet via Agent tool, agent id -->
 - Findings (all runs):
 - Owner sign-off: <!-- link to the Owner's comment/approval for each rebutted or remaining blocking finding, or a waiver; "n/a" if none -->
+- Owner waiver: <!-- only after the fourth run: the Owner's words (quote or link) and the head SHA it covers; otherwise "n/a" -->
 - Reviewer output (latest run):
