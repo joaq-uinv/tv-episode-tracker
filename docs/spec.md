@@ -126,3 +126,9 @@ Criteria 2 and 7 belong to phase 2 (Trakt Sync); the rest to the MVP. See [`plan
 7. Marking an Episode on trakt.tv shows up as Watched in the app within 15 minutes; un-marking it on Trakt is reflected after the next daily reconcile.
 8. Stopping the scheduled job results in a Healthchecks.io email.
 9. Isolation tests pass for every endpoint.
+
+## 8. Development process
+
+- **DP-1 Adversarial review**: before opening a pull request, and again before merging one into `main`, the change is reviewed by an independent reviewer subagent running on a Sonnet model, with fresh context. Its brief is adversarial: it tries to break the change (bugs, cross-User data leaks, idempotency violations, free-tier limit overruns, drift from this spec and [`architecture.md`](architecture.md)) rather than confirm it.
+- **DP-2** Every finding is either fixed or answered with a reason; the outcome is recorded in the pull request description under "Adversarial review". A change with an unresolved blocking finding is not merged.
+- The procedure the coding agent follows lives in [`CLAUDE.md`](../CLAUDE.md).

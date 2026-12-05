@@ -12,6 +12,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [ ] Drizzle schema + first migration (users, passkeys, recovery_codes, sessions, shows, episodes, tracked_shows, watch_states, applied_ops, job_state).
 - [ ] Vitest with `@cloudflare/vitest-pool-workers`; GitHub Actions: lint, typecheck, test, deploy to staging on `main`.
 - [ ] `UserId` branded type + repository base that requires it; isolation test harness (Users A/B fixture).
+- [x] Adversarial review gate before every PR and merge (spec DP-1/DP-2): `CLAUDE.md` procedure + PR template section.
 - **Exit**: empty Hono app and PWA shell deployed to staging; CI green.
 
 ## Phase 1 — MVP: track, mark, alert via Telegram (≈ 2–3 weeks)

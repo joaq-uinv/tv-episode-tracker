@@ -10,3 +10,4 @@ Status: design phase — no code yet.
 - UX & visual design: [`docs/design.md`](docs/design.md) · mockup sources in [`docs/mockup/`](docs/mockup/)
 - Delivery plan: [`docs/plan.md`](docs/plan.md)
 - Decisions: [`docs/adr/`](docs/adr/)
+- Agent workflow (incl. the adversarial review gate): [`CLAUDE.md`](CLAUDE.md)
