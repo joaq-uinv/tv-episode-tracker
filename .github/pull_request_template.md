@@ -13,6 +13,9 @@
      One line per finding: severity · finding · fixed in <commit> / not fixed because <reason>.
      "No findings" is a valid result. Paste the reviewer's ranked list below. -->
 
-- Review run on: <!-- commit SHA reviewed -->
-- Findings:
-- Reviewer output:
+- Review run on: <!-- commit SHA of the latest run; must equal the branch head -->
+- Runs: <!-- e.g. 2 of max 4 -->
+- Reviewer model: <!-- e.g. Sonnet via Agent tool, agent id -->
+- Findings (all runs):
+- Owner sign-off: <!-- link to the Owner's comment/approval for each rebutted or remaining blocking finding, or a waiver; "n/a" if none -->
+- Reviewer output (latest run):
