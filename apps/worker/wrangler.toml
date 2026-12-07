@@ -2,9 +2,9 @@
 # The PWA build (apps/web/dist) is served by this same Worker as static assets,
 # so the session cookie stays first-party (see docs/architecture.md §1).
 #
-# D1 database ids are placeholders: replace them with the ids printed by
-#   wrangler d1 create tet-staging
-#   wrangler d1 create tet-production
+# D1 databases tet-staging and tet-production were created by the Owner
+# (wrangler d1 create). The local database id below is a placeholder:
+# `wrangler dev` and the tests use a local SQLite file, not a remote database.
 # The top-level config is for local development only; deploy with --env.
 name = "tv-episode-tracker-dev"
 main = "src/index.ts"
@@ -32,7 +32,7 @@ crons = ["*/5 * * * *"]
 [[env.staging.d1_databases]]
 binding = "DB"
 database_name = "tet-staging"
-database_id = "00000000-0000-0000-0000-000000000001"
+database_id = "058d5650-702b-4a2e-8e8c-b6e0a808f774"
 migrations_dir = "migrations"
 
 [env.production]
@@ -44,5 +44,5 @@ crons = ["*/5 * * * *"]
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "tet-production"
-database_id = "00000000-0000-0000-0000-000000000002"
+database_id = "7b547048-e0e8-4793-8bbd-3b1fbdc96695"
 migrations_dir = "migrations"

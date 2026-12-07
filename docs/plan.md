@@ -13,7 +13,8 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 
 - [x] Monorepo: pnpm workspaces (`apps/worker`, `apps/web`, `packages/shared`), TS strict, ESLint, Prettier.
 - [x] `wrangler.toml` with `staging`/`production` environments; the Worker also serves the PWA as static assets (ADR 0005).
-- [ ] Owner: Cloudflare account, `wrangler d1 create` for staging and production (put the ids in `wrangler.toml`), API token, then repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and variable `DEPLOY_ENABLED=true`.
+- [x] Owner: Cloudflare account and D1 databases `tet-staging` / `tet-production` (ids in `wrangler.toml`).
+- [ ] Owner: API token (Workers edit + D1 edit), then repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and variable `DEPLOY_ENABLED=true`.
 - [x] Drizzle schema + first migration (users, passkeys, recovery_codes, sessions, shows, episodes, tracked_shows, watch_states, applied_ops, job_state).
 - [ ] Protect `main` on GitHub so changes land only through pull requests (branch protection or a ruleset; on a private repository this needs a paid GitHub plan, otherwise the rule stays a convention).
 - [x] Vitest with `@cloudflare/vitest-plugin` (successor of `vitest-pool-workers`); GitHub Actions: lint, format, typecheck, test, build; deploy to staging on `main` once enabled.
