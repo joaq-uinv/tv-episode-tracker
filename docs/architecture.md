@@ -9,7 +9,7 @@ Requirements: [`spec.md`](spec.md) · Glossary: [`CONTEXT.md`](../CONTEXT.md) ·
 
 _Source: [`diagrams/system-overview.architecture.json`](diagrams/system-overview.architecture.json) (Archify). Regenerate the interactive HTML with `archify finalize architecture` and re-export the SVG after changing it._
 
-A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram webhook) and `scheduled` (Cron). The same Worker serves the built PWA as static assets (`/` and every non-API path), and runs its own code first only for `/api/*`, so app and API share one hostname and the session cookie is first-party ([ADR 0005](adr/0005-worker-static-assets-instead-of-pages.md); the diagram above still shows Pages and needs regenerating).
+A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram webhook) and `scheduled` (Cron). The same Worker serves the built PWA as static assets (`/` and every non-API path), and runs its own code first only for `/api/*`, so app and API share one hostname and the session cookie is first-party ([ADR 0005](adr/0005-worker-static-assets-instead-of-pages.md)).
 
 ## 2. Repository layout
 
