@@ -31,7 +31,7 @@
       "type": "frontend",
       "label": "PWA",
       "sublabel": "React + Vite, offline read cache",
-      "explanation": "Single-page app served by Cloudflare Pages on the same site as the API, so the session cookie is first-party. Installable on the iPhone Home Screen (required for Web Push in phase 3).",
+      "explanation": "Single-page app served as static assets by the same Worker as the API (ADR 0005), so app and API share one hostname and the session cookie is first-party. Installable on the iPhone Home Screen (required for Web Push in phase 3).",
       "pos": [
         270,
         120

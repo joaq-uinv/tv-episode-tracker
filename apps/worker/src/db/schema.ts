@@ -1,0 +1,209 @@
+import { sql } from 'drizzle-orm';
+import {
+  check,
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
+import { SHOW_STATUSES } from '@tet/shared';
+
+/** SQL `"col" in ('a', 'b', …)` for a CHECK constraint mirroring a TypeScript enum. */
+function oneOf(column: { name: string }, values: readonly string[]) {
+  return sql.raw(`"${column.name}" in (${values.map((v) => `'${v}'`).join(', ')})`);
+}
+
+// Catalog rows (shows, episodes) that a User tracks or has marked are never
+// deleted: the foreign keys pointing at them use NO ACTION, so such a delete
+// fails loudly. A Catalog refresh updates rows in place (architecture §4).
+//
+// Timestamps are stored as epoch milliseconds (UTC). Conversion to a User's
+// time zone happens at the edges. See docs/architecture.md §4.
+const now = sql`(cast(unixepoch('subsecond') * 1000 as integer))`;
+
+// ---------------------------------------------------------------------------
+// User-owned tables: every row carries user_id (architecture §5).
+// ---------------------------------------------------------------------------
+
+export const users = sqliteTable('users', {
+  id: text('id').primaryKey(),
+  displayName: text('display_name').notNull(),
+  timeZone: text('time_zone').notNull().default('America/Argentina/Buenos_Aires'),
+  locale: text('locale').notNull().default('es-AR'),
+  quietStart: text('quiet_start').notNull().default('00:00'),
+  quietEnd: text('quiet_end').notNull().default('08:00'),
+  digestEnabled: integer('digest_enabled', { mode: 'boolean' }).notNull().default(true),
+  channels: text('channels', { mode: 'json' })
+    .$type<string[]>()
+    .notNull()
+    .default(sql`'["telegram"]'`),
+  createdAt: integer('created_at').notNull().default(now),
+});
+
+export const passkeys = sqliteTable(
+  'passkeys',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    credentialId: text('credential_id').notNull(),
+    publicKey: text('public_key').notNull(),
+    signCount: integer('sign_count').notNull().default(0),
+    transports: text('transports', { mode: 'json' }).$type<string[]>(),
+    nickname: text('nickname'),
+    createdAt: integer('created_at').notNull().default(now),
+    lastUsedAt: integer('last_used_at'),
+  },
+  (t) => [
+    uniqueIndex('passkeys_credential_id_unique').on(t.credentialId),
+    index('passkeys_user_idx').on(t.userId),
+  ],
+);
+
+export const recoveryCodes = sqliteTable(
+  'recovery_codes',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    codeHash: text('code_hash').notNull(),
+    usedAt: integer('used_at'),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.codeHash] })],
+);
+
+export const sessions = sqliteTable(
+  'sessions',
+  {
+    idHash: text('id_hash').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    expiresAt: integer('expires_at').notNull(),
+    userAgent: text('user_agent'),
+  },
+  (t) => [index('sessions_user_idx').on(t.userId)],
+);
+
+// ---------------------------------------------------------------------------
+// Shared Catalog tables: reference data, no user_id.
+// ---------------------------------------------------------------------------
+
+export const shows = sqliteTable('shows', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  tvmazeId: integer('tvmaze_id').notNull().unique(),
+  tvdbId: integer('tvdb_id'),
+  imdbId: text('imdb_id'),
+  traktId: integer('trakt_id'),
+  name: text('name').notNull(),
+  status: text('status'),
+  networkCountry: text('network_country'),
+  networkTimeZone: text('network_time_zone'),
+  posterUrl: text('poster_url'),
+  backgroundUrl: text('background_url'),
+  catalogUpdatedAt: integer('catalog_updated_at'),
+  refreshedAt: integer('refreshed_at'),
+});
+
+export const AIR_PRECISIONS = ['exact', 'date', 'none'] as const;
+
+export const episodes = sqliteTable(
+  'episodes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    showId: integer('show_id')
+      .notNull()
+      .references(() => shows.id, { onDelete: 'cascade' }),
+    tvmazeId: integer('tvmaze_id').notNull().unique(),
+    season: integer('season').notNull(),
+    number: integer('number').notNull(),
+    name: text('name'),
+    airDate: text('air_date'),
+    airstamp: text('airstamp'),
+    airPrecision: text('air_precision', { enum: AIR_PRECISIONS }).notNull(),
+    airedAt: integer('aired_at'),
+    runtime: integer('runtime'),
+    isSpecial: integer('is_special', { mode: 'boolean' }).notNull().default(false),
+  },
+  (t) => [
+    index('episodes_show_idx').on(t.showId, t.season, t.number),
+    index('episodes_aired_at_idx').on(t.airedAt),
+    check('episodes_air_precision_check', oneOf(t.airPrecision, AIR_PRECISIONS)),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Tracking (user-owned).
+// ---------------------------------------------------------------------------
+
+export const trackedShows = sqliteTable(
+  'tracked_shows',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    showId: integer('show_id')
+      .notNull()
+      .references(() => shows.id),
+    status: text('status', { enum: SHOW_STATUSES }).notNull(),
+    addedAt: integer('added_at').notNull().default(now),
+    statusChangedAt: integer('status_changed_at').notNull().default(now),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.showId] }),
+    index('tracked_shows_show_idx').on(t.showId),
+    check('tracked_shows_status_check', oneOf(t.status, SHOW_STATUSES)),
+  ],
+);
+
+export const WATCH_SOURCES = ['app', 'telegram', 'trakt', 'import'] as const;
+
+export const watchStates = sqliteTable(
+  'watch_states',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    episodeId: integer('episode_id')
+      .notNull()
+      .references(() => episodes.id),
+    watched: integer('watched', { mode: 'boolean' }).notNull(),
+    firstWatchedAt: integer('first_watched_at'),
+    changedAt: integer('changed_at').notNull(),
+    source: text('source', { enum: WATCH_SOURCES }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.episodeId] }),
+    index('watch_states_episode_idx').on(t.episodeId),
+    check('watch_states_source_check', oneOf(t.source, WATCH_SOURCES)),
+  ],
+);
+
+/** Dedupes client operations by op id (architecture §7). Purged after 30 days. */
+export const appliedOps = sqliteTable(
+  'applied_ops',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    opId: text('op_id').notNull(),
+    appliedAt: integer('applied_at').notNull().default(now),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.opId] })],
+);
+
+// ---------------------------------------------------------------------------
+// Operational.
+// ---------------------------------------------------------------------------
+
+export const jobState = sqliteTable('job_state', {
+  job: text('job').primaryKey(),
+  cursor: text('cursor'),
+  lastSuccessAt: integer('last_success_at'),
+  consecutiveFailures: integer('consecutive_failures').notNull().default(0),
+  lastError: text('last_error'),
+  lastSelfAlertAt: integer('last_self_alert_at'),
+});

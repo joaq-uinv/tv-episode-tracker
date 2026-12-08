@@ -104,7 +104,7 @@ The Owner follows many TV shows and uses Trakt, but Trakt's new-episode notifica
 
 ## 6. Non-functional requirements
 
-- **NFR-1 Cost**: $0/month on Cloudflare free tier (Workers, D1, Pages, Cron Triggers) + TVmaze (no key) + Trakt API (free) + Telegram Bot API + Healthchecks.io free.
+- **NFR-1 Cost**: $0/month on Cloudflare free tier (Workers with static assets, D1, Cron Triggers) + TVmaze (no key) + Trakt API (free) + Telegram Bot API + Healthchecks.io free.
 - **NFR-2 Alert latency**: an Alert is sent within 15 minutes of the Episode Airing (outside Quiet Hours).
 - **NFR-3 Isolation**: automated tests prove that User A cannot read or modify User B's data through any HTTP endpoint or bot command.
 - **NFR-4 Idempotency**: every write path tolerates retries (see architecture §7).

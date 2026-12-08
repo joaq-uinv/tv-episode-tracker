@@ -1,0 +1,98 @@
+/* Design tokens: docs/design.md §5.1 */
+:root {
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --surface-2: #efefec;
+  --text: #15171a;
+  --text-muted: #5d626b;
+  --accent: #0b7a5c;
+  --accent-contrast: #ffffff;
+  --warn: #b4540a;
+  --danger: #b3261e;
+  --border: #e1e1dc;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e0f12;
+    --surface: #17191e;
+    --surface-2: #20232a;
+    --text: #ecedef;
+    --text-muted: #9aa0aa;
+    --accent: #34c796;
+    --accent-contrast: #06231a;
+    --warn: #f2a25c;
+    --danger: #f2817a;
+    --border: #2a2e36;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  font-size: 17px;
+}
+
+.app {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.screen {
+  flex: 1;
+  padding: calc(24px + env(safe-area-inset-top)) 20px 24px;
+}
+
+.screen h1 {
+  margin: 0;
+  font-size: 28px;
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.tabbar {
+  position: sticky;
+  bottom: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+}
+
+.tab {
+  min-height: 52px;
+  background: none;
+  border: 0;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tab[aria-current='page'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

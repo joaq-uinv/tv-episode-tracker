@@ -1,6 +1,6 @@
-# Host everything on Cloudflare's free tier (Workers, D1, Pages, Cron Triggers)
+# Host everything on Cloudflare's free tier (Workers, D1, Cron Triggers)
 
-The app must cost nothing to run, be reachable from a browser and an iPhone, receive Telegram webhooks and check for newly aired episodes every few minutes. We chose Cloudflare Workers (API + bot webhook), D1 (SQLite database), Pages (PWA) and Cron Triggers (schedule), all in TypeScript.
+The app must cost nothing to run, be reachable from a browser and an iPhone, receive Telegram webhooks and check for newly aired episodes every few minutes. We chose Cloudflare Workers (API + bot webhook), D1 (SQLite database), Pages (PWA) and Cron Triggers (schedule), all in TypeScript. (Partly superseded by ADR 0005: the PWA is served as the Worker's static assets, not by Pages.)
 
 ## Considered options
 

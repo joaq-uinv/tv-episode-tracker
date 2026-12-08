@@ -9,7 +9,7 @@ Requirements: [`spec.md`](spec.md) · Glossary: [`CONTEXT.md`](../CONTEXT.md) ·
 
 _Source: [`diagrams/system-overview.architecture.json`](diagrams/system-overview.architecture.json) (Archify). Regenerate the interactive HTML with `archify finalize architecture` and re-export the SVG after changing it._
 
-A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram webhook) and `scheduled` (Cron). The PWA is served by Cloudflare Pages on the same site (`/` for the app, `/api` routed to the Worker) so the session cookie is first-party.
+A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram webhook) and `scheduled` (Cron). The same Worker serves the built PWA as static assets (`/` and every non-API path), and runs its own code first only for `/api/*`, so app and API share one hostname and the session cookie is first-party ([ADR 0005](adr/0005-worker-static-assets-instead-of-pages.md)).
 
 ## 2. Repository layout
 
@@ -19,7 +19,7 @@ A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram we
 ├── docs/ (spec, architecture, design, plan, adr/)
 ├── packages/
 │   └── shared/            # Zod schemas, DTO types, domain rules shared by client & server
-│       └── src/domain/    # pure functions: airedAt(), nextEpisode(), backlog(), releaseBatches()
+│       └── src/domain/    # pure functions: airedAt(), nextEpisode(), backlog(), releaseBatches() (from Phase 1)
 ├── apps/
 │   ├── worker/            # Hono API, Telegram webhook, scheduled jobs
 │   │   ├── src/
@@ -52,7 +52,7 @@ Layering rule: `http` → `services` → `repositories`/`providers`. Routes do v
 | Watch history | Trakt API ([ADR 0004](adr/0004-two-way-trakt-sync.md)) |
 | Notifications | Telegram Bot API (MVP); Web Push with VAPID via a WebCrypto-based library (phase 3) |
 | Monitoring | Healthchecks.io (dead-man's switch) + bot self-alerts |
-| Tests | Vitest + `@cloudflare/vitest-pool-workers` (real D1 in tests), Playwright for PWA e2e |
+| Tests | Vitest + `@cloudflare/vitest-plugin` (real D1 in tests), Playwright for PWA e2e |
 | Tooling | pnpm workspaces, ESLint, Prettier, GitHub Actions CI, Wrangler deploy |
 
 ## 4. Data model (D1 / SQLite)
@@ -100,6 +100,8 @@ erDiagram
 
 ### Shared Catalog tables (no `user_id`; reference data)
 
+Catalog rows that a User tracks or has marked are never deleted: foreign keys from user-owned tables use `NO ACTION`, so such a delete fails, and a Catalog refresh updates rows in place. Enum-like columns (`status`, `source`, `air_precision`) also carry `CHECK` constraints.
+
 | Table | Key columns |
 |---|---|
 | `shows` | `id`, `tvmaze_id` (unique), `tvdb_id`, `imdb_id`, `trakt_id`, `name`, `status` (running/ended), `network_country`, `network_time_zone`, `poster_url`, `background_url`, `catalog_updated_at` (TVmaze `updated`), `refreshed_at` |
@@ -117,7 +119,7 @@ erDiagram
 
 The main defence against leaks between Users is structural:
 
-1. **Repositories require `userId`**. Every user-owned repository method signature starts with `userId: UserId` (a branded type obtainable only from an authenticated session or a Linked Chat lookup). There is no method that queries user-owned tables without it.
+1. **Repositories require `userId`**. Every user-owned repository method signature starts with `userId: UserId` (a branded type declared in `repositories/userId.ts` and minted only by `security/mintUserId.ts`, from an authenticated session or a Linked Chat lookup). ESLint forbids importing the minter or casting to `UserId` outside `src/security/**`, and type-aware rules stop `any` values (such as an unparsed request body) from flowing into it. There is no method that queries user-owned tables without it.
 2. **Routes never accept a user id** from path, query or body.
 3. **Composite keys**: user-owned tables use `(user_id, …)` primary keys, so an Episode id from another User's request still only touches the caller's rows.
 4. **Bot**: every update resolves `chat_id → user_id` via `telegram_links`; unknown chats only get `/start` and `/link`. Callback data is `v1:<action>:<entityId>:<hmac8>` (≤ 64 bytes), where the HMAC covers `chat_id`, so a forwarded button cannot act for another chat.
@@ -157,7 +159,7 @@ The main defence against leaks between Users is structural:
 
 | Path | Rule |
 |---|---|
-| `POST /watch-states` | Each op has a client-generated `opId` (UUID). Seen `opId` → skipped. Otherwise **last-write-wins on `changedAt`** against `watch_states.changed_at`. Ops always carry the explicit target state and an explicit episode list (never "toggle" or "up to here" semantics on the server). |
+| `POST /watch-states` | Each op has a client-generated `opId` (UUID). Seen `opId` → skipped. Otherwise **last-write-wins on `changedAt`** against `watch_states.changed_at`; a change with an equal `changedAt` counts as already applied, and `first_watched_at` always keeps the earliest Watched time, even from a change that loses. The service clamps a client `changedAt` to at most the server's now plus 5 minutes, so a device with a wrong clock cannot freeze an Episode's state. Ops always carry the explicit target state and an explicit episode list (never "toggle" or "up to here" semantics on the server). |
 | `PUT /shows/:id` | Upsert; same body twice = same state. |
 | Telegram webhook | Insert `update_id` into `telegram_updates` first; conflict → return 200 and do nothing. Respond 200 quickly; heavy work stays bounded. |
 | Telegram callback buttons | Map to the same `watch-states` service with `opId = "tg:" + callback_query.id`. |
@@ -222,7 +224,7 @@ After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a ste
 ## 12. Testing strategy
 
 - **Domain (unit)**: `airedAt`, `deliverAfter`, `nextEpisode`, `backlog`, `releaseBatches`, LWW merge, reconcile diff, callback HMAC. Table-driven with edge cases (DST in network zone, date-only, specials, season drops).
-- **Integration** (Workers pool + real D1): every route; isolation suite; webhook dedupe; outbox retry with Trakt "already present"; job steps with fake providers and a fake clock; budget exhaustion and cursor resume.
+- **Integration** (Workers Vitest plugin + real D1): every route; isolation suite; webhook dedupe; outbox retry with Trakt "already present"; job steps with fake providers and a fake clock; budget exhaustion and cursor resume.
 - **Contract**: recorded fixtures for TVmaze and Trakt responses.
 - **E2E** (Playwright, WebKit + Chromium): sign-in with virtual authenticator, add show, mark watched, offline read.
 

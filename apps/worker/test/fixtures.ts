@@ -1,0 +1,75 @@
+import { env } from 'cloudflare:workers';
+import { createDb, type Db } from '../src/db/client';
+import { episodes, shows, users } from '../src/db/schema';
+import { createRepositories, type Repositories, type UserId } from '../src/repositories';
+import { mintUserId } from '../src/security/mintUserId';
+
+let tvmazeCounter = 0;
+function nextTvmazeId(): number {
+  tvmazeCounter += 10;
+  return tvmazeCounter;
+}
+
+export interface TwoUsers {
+  db: Db;
+  repos: Repositories;
+  /** The acting User in isolation tests. */
+  a: UserId;
+  /** The User whose data A must never reach. */
+  b: UserId;
+  showId: number;
+  episodeIds: [number, number];
+}
+
+/**
+ * Seeds Users A and B, one Show with two Episodes, and B's private state:
+ * B tracks the Show as Watching and has Episode 1 Watched.
+ */
+export async function seedTwoUsers(): Promise<TwoUsers> {
+  const db = createDb(env.DB);
+  const repos = createRepositories(db);
+  // Storage is shared across the tests of a file, so every seed uses fresh ids.
+  const a = mintUserId(`user-a-${crypto.randomUUID()}`);
+  const b = mintUserId(`user-b-${crypto.randomUUID()}`);
+  const tvmazeBase = nextTvmazeId();
+  await db.insert(users).values([
+    { id: a, displayName: 'A' },
+    { id: b, displayName: 'B' },
+  ]);
+  const [show] = await db
+    .insert(shows)
+    .values({ tvmazeId: tvmazeBase, name: 'El Faro' })
+    .returning({ id: shows.id });
+  const showId = show!.id;
+  const eps = await db
+    .insert(episodes)
+    .values([
+      {
+        showId,
+        tvmazeId: tvmazeBase + 1,
+        season: 1,
+        number: 1,
+        airPrecision: 'exact',
+        airedAt: 1_000,
+      },
+      {
+        showId,
+        tvmazeId: tvmazeBase + 2,
+        season: 1,
+        number: 2,
+        airPrecision: 'exact',
+        airedAt: 2_000,
+      },
+    ])
+    .returning({ id: episodes.id });
+  const episodeIds: [number, number] = [eps[0]!.id, eps[1]!.id];
+
+  await repos.trackedShows.upsert(b, showId, 'watching', 10_000);
+  await repos.watchStates.apply(b, {
+    episodeId: episodeIds[0],
+    watched: true,
+    changedAt: 10_000,
+    source: 'app',
+  });
+  return { db, repos, a, b, showId, episodeIds };
+}
