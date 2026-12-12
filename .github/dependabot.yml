@@ -1,0 +1,15 @@
+# Version updates for the CI's pinned actions (ADR 0006). npm dependencies get
+# security updates only (enabled in the repository settings). Each Dependabot
+# pull request passes the adversarial review gate like any other (CLAUDE.md).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    # Local composite actions live under .github/actions (scripts/check-action-pins.mjs).
+    directories: ['/', '/.github/actions/*']
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ['*']
+    commit-message:
+      prefix: ci
