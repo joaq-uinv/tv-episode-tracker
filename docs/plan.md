@@ -7,6 +7,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 
 ## Throughout
 
+- Renew the repository's interaction limit (collaborators only) before it expires on 2027-06-12, then re-date this item: GitHub caps each limit at six months (ADR 0006).
 - Every pull request passes the adversarial review gate (spec DP-1/DP-2; procedure in [`CLAUDE.md`](../CLAUDE.md), record in the PR template).
 
 ## Phase 0 — Foundations (≈ 2–3 days)
@@ -14,13 +15,14 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Monorepo: pnpm workspaces (`apps/worker`, `apps/web`, `packages/shared`), TS strict, ESLint, Prettier.
 - [x] `wrangler.toml` with `staging`/`production` environments; the Worker also serves the PWA as static assets (ADR 0005).
 - [x] Owner: Cloudflare account and D1 databases `tet-staging` / `tet-production` (ids in `wrangler.toml`).
-- [x] Owner: account API token (Workers Scripts edit + D1 edit, no IP filter), stored as secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` on the GitHub environment `staging`; `DEPLOY_ENABLED=true` as a **repository** variable (a job-level `if` cannot see environment variables).
+- [ ] Owner: account API token (Workers Scripts edit + D1 edit, no IP filter), stored as secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` on the GitHub environment `staging`; `DEPLOY_ENABLED=true` as a **repository** variable (a job-level `if` cannot see environment variables). To be re-created on the public repository (ADR 0006), after the item below.
 - [x] Drizzle schema + first migration (users, passkeys, recovery_codes, sessions, shows, episodes, tracked_shows, watch_states, applied_ops, job_state).
-- [ ] Protect `main` on GitHub so changes land only through pull requests (branch protection or a ruleset; on a private repository this needs a paid GitHub plan, otherwise the rule stays a convention).
+- [ ] Pin the CI's third-party actions by commit SHA and add `.github/dependabot.yml` for version updates, before the deploy secrets are re-created: on a public repository a moved action tag would otherwise run with the Cloudflare token.
+- [x] Protect `main` on GitHub: the public repository's ruleset "Protect main" blocks deletion and force pushes and requires a pull request with the CI job `check` passing (ADR 0006). The `staging` environment deploys only from `main`.
 - [x] Vitest with `@cloudflare/vitest-plugin` (successor of `vitest-pool-workers`); GitHub Actions: lint, format, typecheck, test, build; deploy to staging on `main` once enabled.
 - [x] `UserId` branded type + repository base that requires it; isolation test harness (Users A/B fixture); ESLint forbids importing the minter or casting to `UserId` outside `src/security/**`, and type-aware rules block `any` values from reaching it.
 - [x] First staging deploy: migration `0000_init` applied to `tet-staging`, Worker and PWA published, `GET /api/health` returns `{"status":"ok"}` (2026-12-12).
-- **Exit**: empty Hono app and PWA shell deployed to staging; CI green. Met, except branch protection (see above).
+- **Exit**: empty Hono app and PWA shell deployed to staging; CI green. Met on 2026-12-12 in the archived repository; on the public repository the staging deploy stays off until the action-pinning item and the Owner's secrets item above are done.
 
 ## Phase 1 — MVP: track, mark, alert via Telegram (≈ 2–3 weeks)
 
