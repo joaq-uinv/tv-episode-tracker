@@ -20,3 +20,11 @@ Changes reach `main` only through a pull request, and every pull request passes 
 If the reviewer cannot be run on a Sonnet model (tool or model unavailable, subagent fails), stop and tell the Owner; only the Owner can waive the gate, recorded in the same "Owner waiver" field with the head SHA it covers.
 
 The gate is done when the "Review run on" SHA, or the SHA named in an Owner waiver, equals the branch head, every finding from every run has an outcome, and every rebutted or remaining blocking finding has a recorded Owner sign-off.
+
+## Vendored skills
+
+`.claude/skills/` holds skills copied unchanged from `joaq-uinv/agent-skills` (source commit and update steps in `.claude/skills/README.md`). Where a skill conflicts with this file or `docs/`, this file and `docs/` win:
+
+- `adversarial-review`, and the review step of `plan-approve-prove`: the gate above is the whole procedure. The reviewer is a Sonnet subagent, never Codex or another model, and the skill's fallback paths do not apply. The brief, the run limit, the re-run rule and the record are the gate's and the PR template's, not the skill's.
+- No skill authorizes a merge: merge a pull request only when the Owner asks for that merge, after the gate is done.
+- `before-after-proof`: write every recording and composed output under `.proof/` (ignored), including the `--out` of `compose-before-after.mjs`, so none is committed by accident. It pushes a `pr-media` branch only with the Owner's OK for that pull request.

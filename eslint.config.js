@@ -13,7 +13,7 @@ export default tseslint.config(
       '**/node_modules/**',
       'docs/**',
       'apps/worker/migrations/**',
-      // Vendored from joaq-uinv/agent-skills; linted and tested upstream.
+      // Vendored from joaq-uinv/agent-skills; linted and tested upstream (not re-checked here).
       '.claude/skills/**',
     ],
   },

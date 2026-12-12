@@ -4,5 +4,5 @@ docs/
 apps/worker/migrations/
 **/dist/
 **/.wrangler/
-# Vendored from joaq-uinv/agent-skills; formatted and tested upstream.
+# Vendored from joaq-uinv/agent-skills; formatted and tested upstream (not re-checked here).
 .claude/skills/
