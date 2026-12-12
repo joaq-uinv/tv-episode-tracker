@@ -6,9 +6,10 @@ import type {
   PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/server';
 import { createDb } from '../src/db/client';
-import { passkeys, sessions, users } from '../src/db/schema';
+import { passkeys, sessions, users, webauthnChallenges } from '../src/db/schema';
 import { sha256Hex } from '../src/security/crypto';
 import { SESSION_TTL_MS } from '../src/security/sessions';
+import worker from '../src/index';
 import { client, ORIGIN } from './http';
 import { SoftPasskey } from './softAuthenticator';
 
@@ -182,7 +183,7 @@ describe('passkey sign-in', () => {
 });
 
 describe('managing passkeys', () => {
-  it('adds a second passkey while signed in, lists and revokes it, but never the last', async () => {
+  it('adds a second passkey while signed in, lists and revokes it', async () => {
     const c = client();
     await signIn(c, owner.key);
     const { started } = await registerOptions(c);
@@ -210,9 +211,8 @@ describe('managing passkeys', () => {
 
     expect((await c.call(`/auth/passkeys/${mac.id}`, { method: 'DELETE' })).status).toBe(204);
     expect((await signIn(client(), laptop)).status).toBe(401);
-    const last = await c.call(`/auth/passkeys/${first.id}`, { method: 'DELETE' });
-    expect(last.status).toBe(409);
     expect(await db.select().from(passkeys).where(eq(passkeys.id, first.id))).toHaveLength(1);
+    expect((await c.call(`/auth/passkeys/${mac.id}`, { method: 'DELETE' })).status).toBe(404);
   });
 
   it('does not let a registration challenge be finished by another session', async () => {
@@ -346,5 +346,35 @@ describe('web hardening', () => {
       expect((await c.call('/auth/passkey/login/options', { body: {} })).status).toBe(200);
     }
     expect((await c.call('/auth/passkey/login/options', { body: {} })).status).toBe(429);
+  });
+
+  it('binds passkeys and Origin checks to APP_ORIGIN when it is set', async () => {
+    const call = (origin: string) =>
+      worker.fetch(
+        new Request('https://tet.example.workers.dev/api/auth/passkey/login/options', {
+          method: 'POST',
+          headers: { Origin: origin, 'CF-Connecting-IP': '10.250.0.1' },
+          body: '{}',
+        }),
+        { ...env, APP_ORIGIN: 'https://episodios.example.com' },
+        {} as ExecutionContext,
+      );
+    expect((await call('https://tet.example.workers.dev')).status).toBe(403);
+    const ok = await call('https://episodios.example.com');
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ options: { rpId: 'episodios.example.com' } });
+  });
+
+  it('purges expired challenges when a new one is stored', async () => {
+    await db.insert(webauthnChallenges).values({
+      idHash: 'stale',
+      challenge: 'x',
+      purpose: 'login',
+      expiresAt: Date.now() - 1,
+    });
+    await client().call('/auth/passkey/login/options', { body: {} });
+    expect(
+      await db.select().from(webauthnChallenges).where(eq(webauthnChallenges.idHash, 'stale')),
+    ).toEqual([]);
   });
 });

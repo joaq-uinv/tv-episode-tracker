@@ -28,7 +28,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Passkey registration (bootstrap token for the first one) and login; sessions; logout; list/revoke passkeys.
 - [x] Recovery codes (generate, hash, use once).
 - [x] Origin check, CSP, rate limit on auth routes.
-- [ ] Owner: before the first sign-in on each environment, `wrangler secret put BOOTSTRAP_TOKEN --env <env>` with a random value of at least 32 characters (e.g. `openssl rand -base64 32`); it stops working once the Owner exists.
+- [ ] Owner: before the first sign-in on each environment, `wrangler secret put BOOTSTRAP_TOKEN --env <env>` with a random value of at least 32 characters (e.g. `openssl rand -base64 32`); it is refused once the Owner exists, and the Owner deletes it after the first sign-in (`wrangler secret delete BOOTSTRAP_TOKEN --env <env>`). Once a custom domain exists, set `APP_ORIGIN` to it (architecture §5.7).
 
 ### 1b. Catalog & tracking
 - [ ] `CatalogProvider` + TVmaze implementation (search, show with episodes, updates) with fixtures.
@@ -54,6 +54,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [ ] `catalogRefresh` (updates endpoint + per-show refresh, `episode_air_history`).
 - [ ] `detectAired` → alerts with Quiet Hours; `deliverAlerts` (Release Batch grouping, at-least-once).
 - [ ] Postponement Notices; Weekly Digest.
+- [ ] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
 - [ ] Healthchecks.io ping + self-alert after 3 failures; system status in Ajustes.
 - [ ] Measure CPU/subrequests per tick in staging; tune budgets.
 

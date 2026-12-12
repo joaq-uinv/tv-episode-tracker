@@ -1,4 +1,4 @@
-import { and, count, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { passkeys } from '../db/schema';
 import type { UserId } from './userId';
@@ -10,8 +10,6 @@ export interface PasskeySummary {
   createdAt: number;
   lastUsedAt: number | null;
 }
-
-export type RemovePasskeyResult = 'removed' | 'not_found' | 'last_passkey';
 
 export function passkeysRepository(db: Db) {
   return {
@@ -37,25 +35,15 @@ export function passkeysRepository(db: Db) {
     },
 
     /**
-     * Revokes one passkey (spec FR-1). The last passkey cannot be removed, so
-     * a User is never left with only recovery codes by accident; the check
-     * and the delete are one statement.
+     * Revokes one of the User's passkeys (spec FR-1: any of them, the last
+     * one included; the User can still sign in with a recovery code).
      */
-    async remove(userId: UserId, passkeyId: string): Promise<RemovePasskeyResult> {
-      const others = db
-        .select({ n: count() })
-        .from(passkeys)
-        .where(and(eq(passkeys.userId, userId), sql`${passkeys.id} <> ${passkeyId}`));
+    async remove(userId: UserId, passkeyId: string): Promise<boolean> {
       const deleted = await db
         .delete(passkeys)
-        .where(and(eq(passkeys.userId, userId), eq(passkeys.id, passkeyId), sql`(${others}) > 0`))
+        .where(and(eq(passkeys.userId, userId), eq(passkeys.id, passkeyId)))
         .returning({ id: passkeys.id });
-      if (deleted.length > 0) return 'removed';
-      const [exists] = await db
-        .select({ id: passkeys.id })
-        .from(passkeys)
-        .where(and(eq(passkeys.userId, userId), eq(passkeys.id, passkeyId)));
-      return exists ? 'last_passkey' : 'not_found';
+      return deleted.length > 0;
     },
   };
 }

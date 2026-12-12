@@ -77,7 +77,7 @@ auth.post('/passkey/register/options', async (c) => {
   );
   if (!body) return c.json(bad, 400);
   const { db, repos } = c.var;
-  const rp = relyingPartyFor(c.req.url);
+  const rp = relyingPartyFor(c.req.url, c.env.APP_ORIGIN);
   const now = Date.now();
 
   // A signed-in User adds another passkey to their own account.
@@ -127,7 +127,7 @@ auth.post('/passkey/register/verify', async (c) => {
   const session = await resolveSession(c, db, now);
   const result = await finishRegistration(
     db,
-    relyingPartyFor(c.req.url),
+    relyingPartyFor(c.req.url, c.env.APP_ORIGIN),
     {
       challengeId: body.challengeId,
       response: body.response as RegistrationResponseJSON,
@@ -149,7 +149,9 @@ auth.post('/passkey/register/verify', async (c) => {
 });
 
 auth.post('/passkey/login/options', async (c) => {
-  return c.json(await startLogin(c.var.db, relyingPartyFor(c.req.url), Date.now()));
+  return c.json(
+    await startLogin(c.var.db, relyingPartyFor(c.req.url, c.env.APP_ORIGIN), Date.now()),
+  );
 });
 
 auth.post('/passkey/login/verify', async (c) => {
@@ -159,7 +161,7 @@ auth.post('/passkey/login/verify', async (c) => {
   const now = Date.now();
   const userId = await finishLogin(
     db,
-    relyingPartyFor(c.req.url),
+    relyingPartyFor(c.req.url, c.env.APP_ORIGIN),
     { challengeId: body.challengeId, response: body.response as AuthenticationResponseJSON },
     now,
   );
@@ -192,8 +194,7 @@ auth.get('/passkeys', requireUser, async (c) => {
 });
 
 auth.delete('/passkeys/:id', requireUser, async (c) => {
-  const result = await c.var.repos.passkeys.remove(c.var.userId, c.req.param('id'));
-  if (result === 'not_found') return c.json({ error: 'not_found' }, 404);
-  if (result === 'last_passkey') return c.json({ error: 'last_passkey' }, 409);
+  const removed = await c.var.repos.passkeys.remove(c.var.userId, c.req.param('id'));
+  if (!removed) return c.json({ error: 'not_found' }, 404);
   return c.body(null, 204);
 });

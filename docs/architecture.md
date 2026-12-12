@@ -126,8 +126,8 @@ The main defence against leaks between Users is structural:
 3. **Composite keys**: user-owned tables use `(user_id, …)` primary keys, so an Episode id from another User's request still only touches the caller's rows.
 4. **Bot**: every update resolves `chat_id → user_id` via `telegram_links`; unknown chats only get `/start` and `/link`. Callback data is `v1:<action>:<entityId>:<hmac8>` (≤ 64 bytes), where the HMAC covers `chat_id`, so a forwarded button cannot act for another chat.
 5. **Isolation test suite**: a table-driven test creates Users A and B and calls every endpoint and bot action as A against B's entities, expecting 404 and no state change.
-6. **Secrets** (`BOOTSTRAP_TOKEN`, `TOKEN_ENCRYPTION_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TRAKT_CLIENT_ID/SECRET`, `HEALTHCHECK_URL`, `VAPID_*`) are Wrangler secrets. Sessions need no secret: the cookie holds 32 random bytes and the database only their SHA-256.
-7. **Web hardening**: strict CSP (PWA assets: `apps/web/public/_headers`, since the assets layer serves them without running Worker code; API responses: `default-src 'none'`, set by the Worker), `__Host-` session cookie with `HttpOnly; Secure; SameSite=Lax` plus an `Origin` check on every state-changing `/api` request (exempt: the Telegram webhook, which has its own secret), rate limiting on auth endpoints (D1 fixed-window counter per client IP, IPv6 by /64: passkey routes 30 per 10 min, recovery 5 per 15 min), no third-party scripts.
+6. **Secrets** (`BOOTSTRAP_TOKEN`, `TOKEN_ENCRYPTION_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TRAKT_CLIENT_ID/SECRET`, `HEALTHCHECK_URL`, `VAPID_*`) are Wrangler secrets. `BOOTSTRAP_TOKEN` is accepted only while no User exists, and the Owner deletes it after the first sign-in. Sessions need no secret: the cookie holds 32 random bytes and the database only their SHA-256.
+7. **Web hardening**: strict CSP (PWA assets: `apps/web/public/_headers`, since the assets layer serves them without running Worker code; API responses: `default-src 'none'`, set by the Worker), `__Host-` session cookie with `HttpOnly; Secure; SameSite=Lax` plus an `Origin` check on every state-changing `/api` request (exempt: the Telegram webhook, which has its own secret), rate limiting on auth endpoints (D1 fixed-window counter per client IP, IPv6 by /64 — a client holding many /64s can spread across buckets, an accepted limit for a single-Owner app: passkey routes 30 per 10 min, recovery 5 per 15 min), no third-party scripts. `APP_ORIGIN` (a Wrangler var) names the canonical origin once a custom domain exists: passkeys are bound to its hostname and the `Origin` check requires it, so the same Worker reached through `*.workers.dev` cannot register or use passkeys for another RP id. Unset, the request's own origin is used. Expired WebAuthn challenges are also purged whenever a new one is stored.
 
 ## 6. HTTP API (Hono, JSON, all under `/api`, all authenticated unless noted)
 
@@ -137,7 +137,7 @@ The main defence against leaks between Users is structural:
 | `POST /auth/passkey/login/options`, `POST /auth/passkey/login/verify` | Sign in (public) |
 | `POST /auth/recovery` | Sign in with a recovery code (public, rate-limited) |
 | `POST /auth/logout` | End session |
-| `GET /auth/passkeys`, `DELETE /auth/passkeys/:id` | List / revoke own passkeys (the last one cannot be revoked) |
+| `GET /auth/passkeys`, `DELETE /auth/passkeys/:id` | List / revoke own passkeys (any of them, the last one included: recovery codes still sign in) |
 | `GET /me`, `PATCH /me/settings` | Profile, time zone, quiet hours, digest, channels |
 | `GET /catalog/search?q=` | Search TVmaze (proxied, cached 1 h) |
 | `GET /shows?status=` | Tracked Shows with Next Episode and unwatched count |

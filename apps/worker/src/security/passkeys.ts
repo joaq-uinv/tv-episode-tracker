@@ -8,7 +8,7 @@ import {
   type PublicKeyCredentialRequestOptionsJSON,
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, lte } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { passkeys, users, webauthnChallenges } from '../db/schema';
 import type { UserId } from '../repositories/userId';
@@ -34,8 +34,9 @@ export interface RelyingParty {
   origin: string;
 }
 
-export function relyingPartyFor(requestUrl: string): RelyingParty {
-  const url = new URL(requestUrl);
+/** The relying party: the configured app origin, else the request's own origin. */
+export function relyingPartyFor(requestUrl: string, appOrigin?: string): RelyingParty {
+  const url = new URL(appOrigin || requestUrl);
   return { id: url.hostname, origin: url.origin };
 }
 
@@ -50,6 +51,9 @@ async function storeChallenge(
   now: number,
 ): Promise<string> {
   const challengeId = randomToken();
+  // Challenges that were never verified would otherwise pile up until the
+  // daily housekeeping job; the expiry index keeps this delete cheap.
+  await db.delete(webauthnChallenges).where(lte(webauthnChallenges.expiresAt, now));
   await db.insert(webauthnChallenges).values({
     ...values,
     idHash: await sha256Hex(challengeId),

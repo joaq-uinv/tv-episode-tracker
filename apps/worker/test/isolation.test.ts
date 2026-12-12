@@ -128,7 +128,7 @@ const cases: IsolationCase[] = [
     covers: 'passkeys.remove',
     name: 'by A does not revoke B’s passkey',
     async run({ repos, a, bPasskeyIds }) {
-      expect(await repos.passkeys.remove(a, bPasskeyIds[0])).toBe('not_found');
+      expect(await repos.passkeys.remove(a, bPasskeyIds[0])).toBe(false);
     },
   },
   {
