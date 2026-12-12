@@ -7,7 +7,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 
 ## Throughout
 
-- [ ] Renew the repository's interaction limit (collaborators only) before it expires on 2027-06-12, then re-date this item: GitHub caps each limit at six months (ADR 0006).
+- Renew the repository's interaction limit (collaborators only) before it expires on 2027-06-12, then re-date this item: GitHub caps each limit at six months (ADR 0006).
 - Every pull request passes the adversarial review gate (spec DP-1/DP-2; procedure in [`CLAUDE.md`](../CLAUDE.md), record in the PR template).
 
 ## Phase 0 — Foundations (≈ 2–3 days)
@@ -22,7 +22,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Vitest with `@cloudflare/vitest-plugin` (successor of `vitest-pool-workers`); GitHub Actions: lint, format, typecheck, test, build; deploy to staging on `main` once enabled.
 - [x] `UserId` branded type + repository base that requires it; isolation test harness (Users A/B fixture); ESLint forbids importing the minter or casting to `UserId` outside `src/security/**`, and type-aware rules block `any` values from reaching it.
 - [x] First staging deploy: migration `0000_init` applied to `tet-staging`, Worker and PWA published, `GET /api/health` returns `{"status":"ok"}` (2026-12-12).
-- **Exit**: empty Hono app and PWA shell deployed to staging; CI green. Met on 2026-12-12 in the archived repository; on the public repository the staging deploy stays off until the Owner's secrets item above is done.
+- **Exit**: empty Hono app and PWA shell deployed to staging; CI green. Met on 2026-12-12 in the archived repository; on the public repository the staging deploy stays off until the action-pinning item and the Owner's secrets item above are done.
 
 ## Phase 1 — MVP: track, mark, alert via Telegram (≈ 2–3 weeks)
 
