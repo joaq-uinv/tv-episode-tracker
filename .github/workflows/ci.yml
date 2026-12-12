@@ -17,9 +17,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -33,9 +33,12 @@ jobs:
       - run: pnpm --filter @tet/worker exec wrangler deploy --dry-run --env staging
 
   deploy-staging:
-    # Enabled once the Owner has created the Cloudflare resources and set the
-    # repository variable DEPLOY_ENABLED=true plus the secrets
-    # CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (docs/plan.md, Phase 0).
+    # Gated on DEPLOY_ENABLED=true. It must be a *repository* variable: the
+    # job-level `if` is evaluated before the job enters the `staging`
+    # environment, so a variable defined only on that environment is never seen
+    # here and the job is skipped. The secrets CLOUDFLARE_API_TOKEN and
+    # CLOUDFLARE_ACCOUNT_ID are read inside the job, so they may live on the
+    # `staging` environment (where the Owner keeps them). docs/plan.md, Phase 0.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     needs: check
     runs-on: ubuntu-latest
@@ -44,9 +47,9 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
