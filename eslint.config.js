@@ -48,12 +48,11 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: [
-                '**/security',
-                '**/security/index',
-                '**/security/mintUserId',
-                '**/security/mintUserId.ts',
-              ],
+              // The minter itself, and the security folder's index (a barrel
+              // could re-export it). Other security modules (sessions,
+              // passkeys, rate limit) hand out a UserId only after verifying
+              // a credential, so routes may import them.
+              regex: '(^|/)security(/(index|mintUserId)(\\.[jt]s)?)?$',
               message: SECURITY_ONLY,
             },
           ],

@@ -2,7 +2,7 @@
 
 Personal tracker for TV shows: watched/unwatched episodes, reliable new-episode alerts (Telegram first, Web Push later) and two-way Trakt sync. Runs on free tiers (Cloudflare Workers + D1).
 
-Status: Phase 0 (foundations).
+Status: Phase 1 (MVP), auth done.
 
 ## Development
 

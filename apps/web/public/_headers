@@ -1,0 +1,9 @@
+# Security headers for the PWA's static assets, served by the Worker's assets
+# layer (ADR 0005). Worker-generated /api/* responses get theirs in
+# apps/worker/src/security/webHardening.ts. docs/architecture.md §5.7.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://static.tvmaze.com; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()

@@ -29,14 +29,14 @@ A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram we
 │   │   │   ├── repositories/      # the ONLY layer that touches D1; every method takes userId
 │   │   │   ├── providers/         # CatalogProvider (TVmaze), TraktClient, TelegramClient, Notifier
 │   │   │   ├── jobs/              # scheduled job steps with cursors and budgets
-│   │   │   └── security/          # sessions, WebAuthn, crypto (AES-GCM), HMAC for callback data
+│   │   │   └── security/          # sessions, WebAuthn, recovery codes, rate limit, web hardening, crypto (AES-GCM), HMAC for callback data
 │   │   ├── migrations/            # Drizzle-generated SQL
 │   │   └── wrangler.toml
 │   └── web/               # React + Vite + vite-plugin-pwa + TanStack Query
 └── pnpm-workspace.yaml
 ```
 
-Layering rule: `http` → `services` → `repositories`/`providers`. Routes do validation (Zod) and auth only; services hold use cases; pure domain rules live in `packages/shared/src/domain` and are unit-tested without I/O.
+Layering rule: `http` → `services` → `repositories`/`providers`. The one exception is `security/`, which reads and writes the credential tables (`sessions`, `passkeys`, `recovery_codes`, `webauthn_challenges`, `rate_limits`) to resolve *who* is calling before any `UserId` exists; everything a signed-in User does afterwards goes through repositories. Routes do validation (Zod) and auth only; services hold use cases; pure domain rules live in `packages/shared/src/domain` and are unit-tested without I/O.
 
 ## 3. Tech stack
 
@@ -84,8 +84,9 @@ erDiagram
 |---|---|
 | `users` | `id`, `display_name`, `time_zone` (default `America/Argentina/Buenos_Aires`), `locale` (`es-AR`), `quiet_start` (`00:00`), `quiet_end` (`08:00`), `digest_enabled`, `channels` (JSON: `["telegram"]`), `created_at` |
 | `passkeys` | `id`, `user_id`, `credential_id` (unique), `public_key`, `sign_count`, `transports`, `nickname`, `created_at`, `last_used_at` |
-| `recovery_codes` | `user_id`, `code_hash` (SHA-256), `used_at` |
+| `recovery_codes` | `user_id`, `code_hash` (SHA-256, indexed: sign-in looks a code up before the User is known), `used_at` |
 | `sessions` | `id_hash` (PK, SHA-256 of cookie token), `user_id`, `expires_at`, `user_agent` |
+| `webauthn_challenges` | `id_hash` (PK, SHA-256 of the challenge id given to the client), `challenge`, `purpose` (`register`\|`login`), `user_id` (no FK: a bootstrap registration names a User created only on verify), `display_name`, `bootstrap`, `expires_at` (5 min). Deleted when verified, so each response is accepted once |
 | `tracked_shows` | PK(`user_id`, `show_id`), `status` (`watching`\|`plan_to_watch`\|`paused`\|`dropped`), `added_at`, `status_changed_at` |
 | `watch_states` | PK(`user_id`, `episode_id`), `watched` (bool), `first_watched_at`, `changed_at`, `source` (`app`\|`telegram`\|`trakt`\|`import`) |
 | `applied_ops` | PK(`user_id`, `op_id`), `applied_at` — dedupes client operations (TTL 30 days) |
@@ -114,27 +115,29 @@ Catalog rows that a User tracks or has marked are never deleted: foreign keys fr
 |---|---|
 | `job_state` | PK `job`; `cursor`, `last_success_at`, `consecutive_failures`, `last_error`, `last_self_alert_at` |
 | `telegram_updates` | PK `update_id`, `processed_at` (TTL 7 days) |
+| `rate_limits` | PK `key` (`<bucket>:<client>`), `window_start`, `count` — fixed-window counters for auth routes |
 
 ## 5. Data isolation
 
 The main defence against leaks between Users is structural:
 
-1. **Repositories require `userId`**. Every user-owned repository method signature starts with `userId: UserId` (a branded type declared in `repositories/userId.ts` and minted only by `security/mintUserId.ts`, from an authenticated session or a Linked Chat lookup). ESLint forbids importing the minter or casting to `UserId` outside `src/security/**`, and type-aware rules stop `any` values (such as an unparsed request body) from flowing into it. There is no method that queries user-owned tables without it.
+1. **Repositories require `userId`**. Every user-owned repository method signature starts with `userId: UserId` (a branded type declared in `repositories/userId.ts` and minted only by `security/mintUserId.ts`, from an authenticated session or a Linked Chat lookup). ESLint forbids importing the minter (or the `security` folder index) or casting to `UserId` outside `src/security/**`; routes may import the other security modules, which return a `UserId` only after verifying a credential, and type-aware rules stop `any` values (such as an unparsed request body) from flowing into it. There is no method that queries user-owned tables without it.
 2. **Routes never accept a user id** from path, query or body.
 3. **Composite keys**: user-owned tables use `(user_id, …)` primary keys, so an Episode id from another User's request still only touches the caller's rows.
 4. **Bot**: every update resolves `chat_id → user_id` via `telegram_links`; unknown chats only get `/start` and `/link`. Callback data is `v1:<action>:<entityId>:<hmac8>` (≤ 64 bytes), where the HMAC covers `chat_id`, so a forwarded button cannot act for another chat.
 5. **Isolation test suite**: a table-driven test creates Users A and B and calls every endpoint and bot action as A against B's entities, expecting 404 and no state change.
-6. **Secrets** (`SESSION_SECRET`, `TOKEN_ENCRYPTION_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TRAKT_CLIENT_ID/SECRET`, `HEALTHCHECK_URL`, `VAPID_*`) are Wrangler secrets.
-7. **Web hardening**: strict CSP, `SameSite=Lax` cookie plus `Origin` check on state-changing requests, rate limiting on auth endpoints (D1 counter), no third-party scripts.
+6. **Secrets** (`BOOTSTRAP_TOKEN`, `TOKEN_ENCRYPTION_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TRAKT_CLIENT_ID/SECRET`, `HEALTHCHECK_URL`, `VAPID_*`) are Wrangler secrets. Sessions need no secret: the cookie holds 32 random bytes and the database only their SHA-256.
+7. **Web hardening**: strict CSP (PWA assets: `apps/web/public/_headers`, since the assets layer serves them without running Worker code; API responses: `default-src 'none'`, set by the Worker), `__Host-` session cookie with `HttpOnly; Secure; SameSite=Lax` plus an `Origin` check on every state-changing `/api` request (exempt: the Telegram webhook, which has its own secret), rate limiting on auth endpoints (D1 fixed-window counter per client IP, IPv6 by /64: passkey routes 30 per 10 min, recovery 5 per 15 min), no third-party scripts.
 
 ## 6. HTTP API (Hono, JSON, all under `/api`, all authenticated unless noted)
 
 | Method & path | Purpose |
 |---|---|
-| `POST /auth/passkey/register/options`, `POST /auth/passkey/register/verify` | Register passkey (first one only via a bootstrap token printed at deploy; later ones require a session) |
+| `POST /auth/passkey/register/options`, `POST /auth/passkey/register/verify` | Register passkey (first one only with the `BOOTSTRAP_TOKEN` secret the Owner sets before the first sign-in, and only while no User exists; later ones require a session). The first registration returns the 10 recovery codes once |
 | `POST /auth/passkey/login/options`, `POST /auth/passkey/login/verify` | Sign in (public) |
 | `POST /auth/recovery` | Sign in with a recovery code (public, rate-limited) |
 | `POST /auth/logout` | End session |
+| `GET /auth/passkeys`, `DELETE /auth/passkeys/:id` | List / revoke own passkeys (the last one cannot be revoked) |
 | `GET /me`, `PATCH /me/settings` | Profile, time zone, quiet hours, digest, channels |
 | `GET /catalog/search?q=` | Search TVmaze (proxied, cached 1 h) |
 | `GET /shows?status=` | Tracked Shows with Next Episode and unwatched count |
@@ -184,7 +187,7 @@ Cron: `*/5 * * * *`. The dispatcher runs, in priority order:
 | 5. `catalogRefresh` | hourly + on demand | `GET /updates/shows?since=day` once; for each tracked Show whose TVmaze `updated` > ours, `GET /shows/:id?embed=episodes` (one Show per subrequest, cursor across ticks). Recompute `aired_at`; record changes in `episode_air_history`; if an already-alerted Episode moved later → `postponement` alert. Shows that are tracked but not yet refreshed in 24 h are refreshed regardless. |
 | 6. `traktReconcile` | daily 05:00 ART per User | `GET /sync/watched/shows` (paginated if needed) and diff (ADR 0004). |
 | 7. `weeklyDigest` | Mondays 09:00 per User TZ | Create a `digest` alert. |
-| 8. `housekeeping` | daily | Purge expired sessions, link codes, `telegram_updates`, `applied_ops`. |
+| 8. `housekeeping` | daily | Purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops`. |
 
 After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a step's 3rd consecutive failure enqueue a `system` alert to the Owner (rate-limited to 1/hour/job).
 

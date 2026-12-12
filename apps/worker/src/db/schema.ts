@@ -72,7 +72,11 @@ export const recoveryCodes = sqliteTable(
     codeHash: text('code_hash').notNull(),
     usedAt: integer('used_at'),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.codeHash] })],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.codeHash] }),
+    // Sign-in with a recovery code looks the code up before the User is known.
+    index('recovery_codes_code_hash_idx').on(t.codeHash),
+  ],
 );
 
 export const sessions = sqliteTable(
@@ -86,6 +90,31 @@ export const sessions = sqliteTable(
     userAgent: text('user_agent'),
   },
   (t) => [index('sessions_user_idx').on(t.userId)],
+);
+
+export const CHALLENGE_PURPOSES = ['register', 'login'] as const;
+
+/**
+ * WebAuthn challenges between an options call and its verify call. Each is
+ * consumed (deleted) by the verify call, so a signed response can be used
+ * once, and expires after 5 minutes. user_id has no foreign key: a bootstrap
+ * registration names a User that does not exist until it is verified.
+ */
+export const webauthnChallenges = sqliteTable(
+  'webauthn_challenges',
+  {
+    idHash: text('id_hash').primaryKey(),
+    challenge: text('challenge').notNull(),
+    purpose: text('purpose', { enum: CHALLENGE_PURPOSES }).notNull(),
+    userId: text('user_id'),
+    displayName: text('display_name'),
+    bootstrap: integer('bootstrap', { mode: 'boolean' }).notNull().default(false),
+    expiresAt: integer('expires_at').notNull(),
+  },
+  (t) => [
+    index('webauthn_challenges_expires_idx').on(t.expiresAt),
+    check('webauthn_challenges_purpose_check', oneOf(t.purpose, CHALLENGE_PURPOSES)),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -198,6 +227,13 @@ export const appliedOps = sqliteTable(
 // ---------------------------------------------------------------------------
 // Operational.
 // ---------------------------------------------------------------------------
+
+/** Fixed-window request counters for auth routes (architecture §5.7). */
+export const rateLimits = sqliteTable('rate_limits', {
+  key: text('key').primaryKey(),
+  windowStart: integer('window_start').notNull(),
+  count: integer('count').notNull(),
+});
 
 export const jobState = sqliteTable('job_state', {
   job: text('job').primaryKey(),
