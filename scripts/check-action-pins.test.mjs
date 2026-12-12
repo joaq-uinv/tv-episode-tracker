@@ -52,6 +52,31 @@ test('rejects shapes the line check cannot read instead of skipping them', () =>
   }
 });
 
+test('rejects disguised keys', () => {
+  const shapes = [
+    '      - "u\\x73es": actions/checkout@v7',
+    '      - ? uses\n        : actions/checkout@v7',
+    '      - "\\u0075ses": actions/checkout@v7',
+  ];
+  for (const shape of shapes) {
+    assert.ok(findUnpinnedActions(shape, 'ci.yml').length >= 1, shape);
+  }
+});
+
+test('allows local actions only under .github/actions', () => {
+  assert.deepEqual(findUnpinnedActions('      - uses: ./.github/actions/setup', 'ci.yml'), []);
+  for (const ref of ['./tools/setup', './', './.github/actions/../../x']) {
+    assert.equal(findUnpinnedActions(`      - uses: ${ref}`, 'ci.yml').length, 1, ref);
+  }
+});
+
+test('requires a space before the version comment', () => {
+  assert.equal(
+    findUnpinnedActions(`      - uses: actions/checkout@${SHA}#v7.0.1`, 'ci.yml').length,
+    1,
+  );
+});
+
 test('rejects a pinned action without a version comment', () => {
   const problems = findUnpinnedActions(`      - uses: actions/checkout@${SHA}`, 'ci.yml');
   assert.equal(problems.length, 1);

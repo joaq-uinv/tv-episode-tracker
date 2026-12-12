@@ -4,7 +4,8 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # Local composite actions live under .github/actions (scripts/check-action-pins.mjs).
+    directories: ['/', '/.github/actions/*']
     schedule:
       interval: weekly
     groups:
