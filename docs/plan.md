@@ -1,6 +1,6 @@
 # Delivery Plan — TV Episode Tracker
 
-Status: agreed · Last updated: 2026-12-05
+Status: agreed · Last updated: 2026-12-12
 Inputs: [`spec.md`](spec.md), [`architecture.md`](architecture.md), [`design.md`](design.md), [`adr/`](adr/).
 
 Approach: vertical slices, test-first for domain rules and isolation. Each phase ends deployable. Estimates assume one developer part-time and are indicative.
@@ -14,12 +14,13 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Monorepo: pnpm workspaces (`apps/worker`, `apps/web`, `packages/shared`), TS strict, ESLint, Prettier.
 - [x] `wrangler.toml` with `staging`/`production` environments; the Worker also serves the PWA as static assets (ADR 0005).
 - [x] Owner: Cloudflare account and D1 databases `tet-staging` / `tet-production` (ids in `wrangler.toml`).
-- [ ] Owner: API token (Workers edit + D1 edit), then repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and variable `DEPLOY_ENABLED=true`.
+- [x] Owner: account API token (Workers Scripts edit + D1 edit, no IP filter), stored as secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` on the GitHub environment `staging`; `DEPLOY_ENABLED=true` as a **repository** variable (a job-level `if` cannot see environment variables).
 - [x] Drizzle schema + first migration (users, passkeys, recovery_codes, sessions, shows, episodes, tracked_shows, watch_states, applied_ops, job_state).
 - [ ] Protect `main` on GitHub so changes land only through pull requests (branch protection or a ruleset; on a private repository this needs a paid GitHub plan, otherwise the rule stays a convention).
 - [x] Vitest with `@cloudflare/vitest-plugin` (successor of `vitest-pool-workers`); GitHub Actions: lint, format, typecheck, test, build; deploy to staging on `main` once enabled.
 - [x] `UserId` branded type + repository base that requires it; isolation test harness (Users A/B fixture); ESLint forbids importing the minter or casting to `UserId` outside `src/security/**`, and type-aware rules block `any` values from reaching it.
-- **Exit**: empty Hono app and PWA shell deployed to staging; CI green.
+- [x] First staging deploy: migration `0000_init` applied to `tet-staging`, Worker and PWA published, `GET /api/health` returns `{"status":"ok"}` (2026-12-12).
+- **Exit**: empty Hono app and PWA shell deployed to staging; CI green. Met, except branch protection (see above).
 
 ## Phase 1 — MVP: track, mark, alert via Telegram (≈ 2–3 weeks)
 
