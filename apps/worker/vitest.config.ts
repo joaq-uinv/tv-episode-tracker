@@ -10,7 +10,12 @@ export default defineConfig(async () => {
     plugins: [
       cloudflareTest({
         wrangler: { configPath: './wrangler.toml' },
-        miniflare: { bindings: { TEST_MIGRATIONS: migrations } },
+        miniflare: {
+          bindings: {
+            TEST_MIGRATIONS: migrations,
+            BOOTSTRAP_TOKEN: 'test-bootstrap-token-0123456789abcdef',
+          },
+        },
       }),
     ],
     test: {

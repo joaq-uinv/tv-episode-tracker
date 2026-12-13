@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { createDb, type Db } from '../src/db/client';
-import { episodes, shows, users } from '../src/db/schema';
+import { episodes, passkeys, recoveryCodes, shows, users } from '../src/db/schema';
 import { createRepositories, type Repositories, type UserId } from '../src/repositories';
 import { mintUserId } from '../src/security/mintUserId';
 
@@ -19,11 +19,14 @@ export interface TwoUsers {
   b: UserId;
   showId: number;
   episodeIds: [number, number];
+  /** Ids of B's two passkeys. */
+  bPasskeyIds: [string, string];
 }
 
 /**
  * Seeds Users A and B, one Show with two Episodes, and B's private state:
- * B tracks the Show as Watching and has Episode 1 Watched.
+ * B tracks the Show as Watching, has Episode 1 Watched, two passkeys and
+ * one unused recovery code.
  */
 export async function seedTwoUsers(): Promise<TwoUsers> {
   const db = createDb(env.DB);
@@ -71,5 +74,16 @@ export async function seedTwoUsers(): Promise<TwoUsers> {
     changedAt: 10_000,
     source: 'app',
   });
-  return { db, repos, a, b, showId, episodeIds };
+  const bPasskeyIds: [string, string] = [crypto.randomUUID(), crypto.randomUUID()];
+  await db.insert(passkeys).values(
+    bPasskeyIds.map((id) => ({
+      id,
+      userId: b,
+      credentialId: `cred-${id}`,
+      publicKey: 'AA',
+      nickname: 'B',
+    })),
+  );
+  await db.insert(recoveryCodes).values({ userId: b, codeHash: `hash-${b}` });
+  return { db, repos, a, b, showId, episodeIds, bPasskeyIds };
 }

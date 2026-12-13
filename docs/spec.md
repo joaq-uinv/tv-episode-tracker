@@ -32,7 +32,7 @@ The Owner follows many TV shows and uses Trakt, but Trakt's new-episode notifica
 
 ### 5.1 Account & security
 
-- **FR-1** Sign-in with passkeys (WebAuthn); no passwords. The very first passkey is registered with a one-time bootstrap token generated at deploy time; there is no public sign-up. A User can register several passkeys and revoke any of them.
+- **FR-1** Sign-in with passkeys (WebAuthn); no passwords. The very first passkey is registered with a one-time bootstrap token that the Owner generates and stores as a platform secret before the first sign-in, and deletes afterwards; there is no public sign-up. A User can register several passkeys and revoke any of them.
 - **FR-2** On first passkey registration the User gets 10 single-use recovery codes, shown once.
 - **FR-3** Sessions are server-side, referenced by an `HttpOnly; Secure; SameSite=Lax` cookie, idle-expire after 30 days.
 - **FR-4** Every read and write of user-owned data is scoped by the authenticated User on the server. Client-supplied user identifiers are never trusted.

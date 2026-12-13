@@ -1,9 +1,21 @@
-import { Hono } from 'hono';
 import type { Env } from './env';
+import { createApp, withDb } from './http/app';
+import { auth } from './http/auth';
+import { me } from './http/me';
+import { apiSecurityHeaders, sameOrigin } from './security/webHardening';
 
-const app = new Hono<{ Bindings: Env }>().basePath('/api');
+/** Public routes that authenticate without a browser Origin (none yet; Telegram in 1d). */
+const ORIGIN_EXEMPT = ['/api/telegram/webhook'];
+
+const app = createApp().basePath('/api');
+
+app.use('*', apiSecurityHeaders);
+app.use('*', sameOrigin(ORIGIN_EXEMPT));
+app.use('*', withDb);
 
 app.get('/health', (c) => c.json({ status: 'ok' }));
+app.route('/auth', auth);
+app.route('/me', me);
 
 app.notFound((c) => c.json({ error: 'not_found' }, 404));
 

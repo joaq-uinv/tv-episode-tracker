@@ -28,9 +28,10 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 ## Phase 1 — MVP: track, mark, alert via Telegram (≈ 2–3 weeks)
 
 ### 1a. Auth
-- [ ] Passkey registration (bootstrap token for the first one) and login; sessions; logout.
-- [ ] Recovery codes (generate, hash, use once).
-- [ ] Origin check, CSP, rate limit on auth routes.
+- [x] Passkey registration (bootstrap token for the first one) and login; sessions; logout; list/revoke passkeys.
+- [x] Recovery codes (generate, hash, use once).
+- [x] Origin check, CSP, rate limit on auth routes.
+- [ ] Owner: before the first sign-in on each environment, `wrangler secret put BOOTSTRAP_TOKEN --env <env>` with a random value of at least 32 characters (e.g. `openssl rand -base64 32`); it is refused once the Owner exists, and the Owner deletes it after the first sign-in (`wrangler secret delete BOOTSTRAP_TOKEN --env <env>`). Once a custom domain exists, set `APP_ORIGIN` to it (architecture §5.7).
 
 ### 1b. Catalog & tracking
 - [ ] `CatalogProvider` + TVmaze implementation (search, show with episodes, updates) with fixtures.
@@ -56,6 +57,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [ ] `catalogRefresh` (updates endpoint + per-show refresh, `episode_air_history`).
 - [ ] `detectAired` → alerts with Quiet Hours; `deliverAlerts` (Release Batch grouping, at-least-once).
 - [ ] Postponement Notices; Weekly Digest.
+- [ ] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
 - [ ] Healthchecks.io ping + self-alert after 3 failures; system status in Ajustes.
 - [ ] Measure CPU/subrequests per tick in staging; tune budgets.
 
@@ -91,7 +93,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 2. Create the Telegram bot with @BotFather and keep the token.
 3. Register a Trakt API application (redirect URI = `https://<domain>/api/trakt/oauth/callback`).
 4. Create a Healthchecks.io check (period 5 min, grace 15 min).
-5. Store all secrets with `wrangler secret put` (never in the repo).
+5. Store all secrets with `wrangler secret put` (never in the repo), starting with `BOOTSTRAP_TOKEN` for the first passkey.
 
 ## Open risks to watch
 
