@@ -41,9 +41,9 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Isolation tests for all of the above.
 
 ### 1c. PWA screens
-- [ ] App shell, tab bar, theming tokens (light/dark), sign-in screen.
-- [ ] Pendientes with optimistic "Visto" + undo; Show detail; Mis series + search/add sheet; Próximos.
-- [ ] Ajustes: account, passkeys, quiet hours, digest toggle.
+- [x] App shell, tab bar, theming tokens (light/dark), sign-in screen.
+- [x] Pendientes with optimistic "Visto" + undo; Show detail; Mis series + search/add sheet; Próximos. (Design §3.3's long-press menu on a poster is not built: status and Quitar are on the Show detail's status chip.)
+- [ ] Ajustes: account, passkeys, quiet hours, digest toggle. (Account, passkeys and sign-out are done; quiet hours and the digest toggle wait for a settings endpoint.)
 - [ ] `vite-plugin-pwa`: manifest, icons, offline read-only cache.
 
 ### 1d. Telegram

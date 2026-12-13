@@ -1,39 +1,104 @@
-import { useState } from 'react';
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createBrowserRouter, NavLink, Outlet, RouterProvider } from 'react-router';
+import { isUnauthorized } from './api/client';
+import { dropSession, keys, useMe } from './api/hooks';
+import { SignIn } from './auth/SignIn';
+import { SnackbarProvider } from './components/Snackbar';
+import { LoadError, Loading } from './components/States';
+import { Ajustes } from './screens/Ajustes';
+import { MisSeries } from './screens/MisSeries';
+import { Pendientes } from './screens/Pendientes';
+import { Proximos } from './screens/Proximos';
+import { ShowDetail } from './screens/ShowDetail';
 
-// Phase 0 shell: navigation and theming only. Screens arrive in Phase 1c
-// (docs/design.md §3).
 const TABS = [
-  { id: 'pendientes', label: 'Pendientes' },
-  { id: 'proximos', label: 'Próximos' },
-  { id: 'series', label: 'Mis series' },
-  { id: 'ajustes', label: 'Ajustes' },
+  { to: '/', label: 'Pendientes', end: true },
+  { to: '/proximos', label: 'Próximos', end: false },
+  { to: '/series', label: 'Mis series', end: false },
+  { to: '/ajustes', label: 'Ajustes', end: false },
 ] as const;
 
-type TabId = (typeof TABS)[number]['id'];
-
-export function App() {
-  const [tab, setTab] = useState<TabId>('pendientes');
-  const current = TABS.find((t) => t.id === tab) ?? TABS[0];
-
+/** Tab bar on mobile, left rail on desktop (design §2). */
+function Layout() {
   return (
     <div className="app">
       <main className="screen">
-        <h1>{current.label}</h1>
-        <p className="muted">Pantalla en construcción.</p>
+        <Outlet />
       </main>
       <nav className="tabbar" aria-label="Secciones">
         {TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className="tab"
-            aria-current={t.id === tab ? 'page' : undefined}
-            onClick={() => setTab(t.id)}
-          >
+          <NavLink key={t.to} to={t.to} end={t.end} className="tab">
             {t.label}
-          </button>
+          </NavLink>
         ))}
       </nav>
     </div>
+  );
+}
+
+function NotFound() {
+  return (
+    <div className="empty">
+      <span className="muted">No encontramos esa página.</span>
+      <NavLink to="/">Ir a Pendientes</NavLink>
+    </div>
+  );
+}
+
+/** Shows the sign-in screen until /api/me answers (spec FR-1). */
+function AuthGate() {
+  const me = useMe();
+  if (me.isPending) return <Loading />;
+  if (me.isError) {
+    if (isUnauthorized(me.error)) return <SignIn />;
+    return <LoadError error={me.error} retry={() => void me.refetch()} />;
+  }
+  return <Layout />;
+}
+
+export const routes = [
+  {
+    element: <AuthGate />,
+    children: [
+      { index: true, element: <Pendientes /> },
+      { path: 'proximos', element: <Proximos /> },
+      { path: 'series', element: <MisSeries /> },
+      { path: 'series/:id', element: <ShowDetail /> },
+      { path: 'ajustes', element: <Ajustes /> },
+      { path: '*', element: <NotFound /> },
+    ],
+  },
+];
+
+/** A 401 from any request means the session ended: back to sign-in (spec FR-1). */
+export function makeQueryClient() {
+  const qc: QueryClient = new QueryClient({
+    queryCache: new QueryCache({
+      onError: (error, query) => {
+        if (isUnauthorized(error) && query.queryKey[0] !== keys.me[0]) dropSession(qc);
+      },
+    }),
+    mutationCache: new MutationCache({
+      onError: (error) => {
+        if (isUnauthorized(error)) dropSession(qc);
+      },
+    }),
+    defaultOptions: {
+      queries: { staleTime: 30_000, retry: (count, error) => !isUnauthorized(error) && count < 2 },
+    },
+  });
+  return qc;
+}
+
+const router = createBrowserRouter(routes);
+const queryClient = makeQueryClient();
+
+export function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <SnackbarProvider>
+        <RouterProvider router={router} />
+      </SnackbarProvider>
+    </QueryClientProvider>
   );
 }

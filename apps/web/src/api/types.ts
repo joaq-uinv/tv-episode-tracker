@@ -1,0 +1,85 @@
+/** Response shapes of the Worker API (docs/architecture.md §6). */
+import type { ShowStatus } from '@tet/shared';
+
+export type AirPrecision = 'exact' | 'date' | 'none';
+
+export interface Episode {
+  id: number;
+  season: number;
+  number: number;
+  name: string | null;
+  airedAt: number | null;
+  airPrecision: AirPrecision;
+  isSpecial: boolean;
+}
+
+export interface Me {
+  displayName: string;
+  timeZone: string;
+  locale: string;
+  recoveryCodesLeft: number;
+}
+
+export interface BacklogShow {
+  showId: number;
+  showName: string;
+  posterUrl: string | null;
+  pending: number;
+  latestAiredAt: number;
+  episodes: Episode[];
+}
+
+export interface UpcomingEpisode extends Episode {
+  showId: number;
+  showName: string;
+  posterUrl: string | null;
+}
+
+export interface TrackedShowSummary {
+  showId: number;
+  status: ShowStatus;
+  name: string;
+  posterUrl: string | null;
+  aired: number;
+  unwatched: number;
+  watchedAired: number;
+  nextEpisodeId: number | null;
+}
+
+export interface SearchResult {
+  id: number;
+  name: string;
+  premiered: string | null;
+  network: string | null;
+  posterUrl: string | null;
+}
+
+export interface ShowEpisode extends Episode {
+  watched: boolean;
+}
+
+export interface ShowDetail {
+  id: number;
+  name: string;
+  status: string | null;
+  posterUrl: string | null;
+  backgroundUrl: string | null;
+  networkCountry: string | null;
+  tracked: { status: ShowStatus; addedAt: number } | null;
+  seasons: { season: number; episodes: ShowEpisode[] }[];
+  specials: ShowEpisode[];
+}
+
+export interface WatchOp {
+  opId: string;
+  episodeId: number;
+  watched: boolean;
+  changedAt: number;
+}
+
+export interface PasskeySummary {
+  id: string;
+  nickname: string | null;
+  createdAt: number;
+  lastUsedAt: number | null;
+}

@@ -1,0 +1,230 @@
+import type { ShowStatus } from '@tet/shared';
+import {
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useSnackbar } from '../components/Snackbar';
+import { api, isUnauthorized, newOpId } from './client';
+import type {
+  BacklogShow,
+  Me,
+  PasskeySummary,
+  SearchResult,
+  ShowDetail,
+  TrackedShowSummary,
+  UpcomingEpisode,
+  WatchOp,
+} from './types';
+
+export const keys = {
+  me: ['me'] as const,
+  backlog: ['backlog'] as const,
+  upcoming: ['upcoming'] as const,
+  shows: ['shows'] as const,
+  show: (id: number) => ['show', id] as const,
+  search: (q: string) => ['search', q] as const,
+  passkeys: ['passkeys'] as const,
+  mark: ['mark'] as const,
+};
+
+/** The signed-in User; a 401 means "show the sign-in screen". */
+export function useMe() {
+  return useQuery({
+    queryKey: keys.me,
+    queryFn: () => api<Me>('/me'),
+    retry: (count, error) => !isUnauthorized(error) && count < 2,
+    staleTime: 5 * 60_000,
+    // The passkey prompt moves focus away and back; a refetch then could
+    // swap the sign-in screen out before the recovery codes are shown.
+    refetchOnWindowFocus: false,
+  });
+}
+
+export const useBacklog = () =>
+  useQuery({
+    queryKey: keys.backlog,
+    queryFn: async () => (await api<{ shows: BacklogShow[] }>('/backlog')).shows,
+  });
+
+export const useUpcoming = () =>
+  useQuery({
+    queryKey: keys.upcoming,
+    queryFn: async () => (await api<{ episodes: UpcomingEpisode[] }>('/upcoming?days=14')).episodes,
+  });
+
+export const useTrackedShows = () =>
+  useQuery({
+    queryKey: keys.shows,
+    queryFn: async () => (await api<{ shows: TrackedShowSummary[] }>('/shows')).shows,
+  });
+
+export const useShow = (id: number, enabled = true) =>
+  useQuery({
+    queryKey: keys.show(id),
+    queryFn: () => api<ShowDetail>(`/shows/${id}`),
+    enabled: enabled && Number.isInteger(id) && id > 0,
+  });
+
+export const useSearch = (q: string) =>
+  useQuery({
+    queryKey: keys.search(q),
+    queryFn: async () =>
+      (await api<{ results: SearchResult[] }>(`/catalog/search?q=${encodeURIComponent(q)}`))
+        .results,
+    enabled: q.trim().length >= 2,
+    staleTime: 60 * 60_000,
+  });
+
+/** `value`, once it has stopped changing for `ms` (search-as-you-type). */
+export function useDebounced<T>(value: T, ms = 300): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(timer);
+  }, [value, ms]);
+  return settled;
+}
+
+export const usePasskeys = () =>
+  useQuery({
+    queryKey: keys.passkeys,
+    queryFn: async () => (await api<{ passkeys: PasskeySummary[] }>('/auth/passkeys')).passkeys,
+  });
+
+/** Everything that depends on Watch States or Tracked Shows. */
+function invalidateTracking(qc: QueryClient, showId?: number) {
+  void qc.invalidateQueries({ queryKey: keys.backlog });
+  void qc.invalidateQueries({ queryKey: keys.upcoming });
+  void qc.invalidateQueries({ queryKey: keys.shows });
+  if (showId !== undefined) void qc.invalidateQueries({ queryKey: keys.show(showId) });
+}
+
+/** Builds explicit ops for a target state (never "toggle"; architecture §7). */
+export function watchOps(episodeIds: readonly number[], watched: boolean): WatchOp[] {
+  const changedAt = Date.now();
+  return episodeIds.map((episodeId) => ({ opId: newOpId(), episodeId, watched, changedAt }));
+}
+
+/** The Worker's limit per POST /watch-states (apps/worker/src/http/tracking.ts). */
+const MAX_OPS = 1000;
+
+export interface MarkVars {
+  showId: number;
+  episodeIds: number[];
+  watched: boolean;
+}
+
+/**
+ * Marks Episodes Watched/Unwatched with an optimistic update of the
+ * Backlog and the Show detail, rolled back on error (spec FR-20).
+ */
+export function useMarkEpisodes() {
+  const qc = useQueryClient();
+  const snack = useSnackbar();
+  return useMutation({
+    mutationKey: keys.mark,
+    mutationFn: async ({ episodeIds, watched }: MarkVars) => {
+      // POST /watch-states takes at most MAX_OPS ops; each op is idempotent,
+      // so a failed chunk can be retried without duplicating the others.
+      const ops = watchOps(episodeIds, watched);
+      for (let i = 0; i < ops.length; i += MAX_OPS) {
+        await api('/watch-states', { body: { ops: ops.slice(i, i + MAX_OPS) } });
+      }
+    },
+    onMutate: async ({ showId, episodeIds, watched }: MarkVars) => {
+      await Promise.all([
+        qc.cancelQueries({ queryKey: keys.backlog }),
+        qc.cancelQueries({ queryKey: keys.show(showId) }),
+      ]);
+      const backlog = qc.getQueryData<BacklogShow[]>(keys.backlog);
+      const show = qc.getQueryData<ShowDetail>(keys.show(showId));
+      const ids = new Set(episodeIds);
+      if (backlog && watched) {
+        qc.setQueryData<BacklogShow[]>(keys.backlog, removeFromBacklog(backlog, showId, ids));
+      }
+      if (show) {
+        const mark = (e: ShowDetail['specials'][number]) => (ids.has(e.id) ? { ...e, watched } : e);
+        qc.setQueryData<ShowDetail>(keys.show(showId), {
+          ...show,
+          seasons: show.seasons.map((s) => ({ ...s, episodes: s.episodes.map(mark) })),
+          specials: show.specials.map(mark),
+        });
+      }
+      return { backlog, show };
+    },
+    onError: (error, { showId }, context) => {
+      if (context?.backlog) qc.setQueryData(keys.backlog, context.backlog);
+      if (context?.show) qc.setQueryData(keys.show(showId), context.show);
+      // Replaces the "Marcado … · Deshacer" snackbar, which no longer holds.
+      if (!isUnauthorized(error)) snack({ text: 'No se pudo guardar. Probá de nuevo.' });
+    },
+    onSettled: (_data, _error, { showId }) => invalidateTracking(qc, showId),
+  });
+}
+
+/** Shows with a mark in flight, across every caller of useMarkEpisodes. */
+export function useMarkingShows(): ReadonlySet<number> {
+  const showIds = useMutationState({
+    filters: { mutationKey: keys.mark, status: 'pending' },
+    select: (m) => (m.state.variables as MarkVars | undefined)?.showId,
+  });
+  return new Set(showIds.filter((id): id is number => id !== undefined));
+}
+
+/** The Backlog without the given Episodes of one Show (optimistic "Visto"). */
+export function removeFromBacklog(
+  backlog: BacklogShow[],
+  showId: number,
+  episodeIds: ReadonlySet<number>,
+): BacklogShow[] {
+  return backlog.flatMap((group) => {
+    if (group.showId !== showId) return [group];
+    const episodes = group.episodes.filter((e) => !episodeIds.has(e.id));
+    const removed = group.episodes.length - episodes.length;
+    const pending = group.pending - removed;
+    return pending > 0 && episodes.length > 0 ? [{ ...group, episodes, pending }] : [];
+  });
+}
+
+export function useTrack() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ showId, status }: { showId: number; status: ShowStatus }) =>
+      api(`/shows/${showId}`, { method: 'PUT', body: { status } }),
+    onSettled: (_d, _e, { showId }) => invalidateTracking(qc, showId),
+  });
+}
+
+export function useUntrack() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (showId: number) => api(`/shows/${showId}`, { method: 'DELETE' }),
+    onSettled: (_d, _e, showId) => invalidateTracking(qc, showId),
+  });
+}
+
+/**
+ * Forgets everything cached for the current User, so the next one never
+ * sees it, and asks /me again: a 401 there shows the sign-in screen.
+ */
+export function dropSession(qc: QueryClient) {
+  qc.removeQueries({ predicate: (q) => q.queryKey[0] !== keys.me[0] });
+  void qc.resetQueries({ queryKey: keys.me });
+}
+
+/** Forgets the previous User's data before anyone signs in. */
+export function forgetUserData(qc: QueryClient) {
+  qc.removeQueries({ predicate: (q) => q.queryKey[0] !== keys.me[0] });
+}
+
+export function useLogout() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api('/auth/logout', { method: 'POST', body: {} }),
+    onSettled: () => dropSession(qc),
+  });
+}
