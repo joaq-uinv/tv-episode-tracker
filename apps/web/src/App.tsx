@@ -92,6 +92,9 @@ export function makeQueryClient() {
         // Offline, still ask once: the service worker answers from its cache (FR-26).
         networkMode: 'offlineFirst',
       },
+      // Writes are never queued offline (FR-26: marking needs a connection;
+      // the queue is FR-27, phase 3): they fail at once and roll back.
+      mutations: { networkMode: 'always' },
     },
   });
   return qc;

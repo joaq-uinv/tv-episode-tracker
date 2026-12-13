@@ -36,7 +36,8 @@ export function renderApp(path: string, handler: Handler) {
     }),
   );
   const qc = makeQueryClient();
-  qc.setDefaultOptions({ queries: { ...qc.getDefaultOptions().queries, retry: false } });
+  const defaults = qc.getDefaultOptions();
+  qc.setDefaultOptions({ ...defaults, queries: { ...defaults.queries, retry: false } });
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   render(
     <QueryClientProvider client={qc}>

@@ -66,7 +66,7 @@ A message listing the Episodes of a User's Watching shows that will Air in the n
 Where a User receives Alerts and Digests: **Telegram** or **Web Push**.
 
 **Quiet Hours**:
-A daily time window, in the User's time zone, during which Alerts are held back and delivered when it ends.
+A daily time window, in the User's time zone, during which Alerts are held back and delivered when it ends. It may cross midnight (22:00–07:00); equal start and end mean the User has no Quiet Hours.
 
 **Linked Chat**:
 A Telegram chat that a User has explicitly bound to their account with a one-time code. The bot acts only for Linked Chats.

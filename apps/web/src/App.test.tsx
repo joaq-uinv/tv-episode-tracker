@@ -1,3 +1,4 @@
+import { onlineManager } from '@tanstack/react-query';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -130,6 +131,34 @@ describe('Pendientes', () => {
     release();
     await waitFor(() => expect(advanced.getAttribute('aria-disabled')).toBe('false'));
     expect(watchOps(calls)).toHaveLength(1);
+  });
+
+  it('refuses to mark offline instead of queueing the mark (FR-26)', async () => {
+    onlineManager.setOnline(false);
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    try {
+      const { calls } = renderApp('/', ({ method, path }) => {
+        if (path === '/me') return ME;
+        if (path === '/backlog') return { status: 200, body: { shows: [group] } };
+        if (method === 'POST' && path === '/watch-states') throw new TypeError('Failed to fetch');
+        return undefined;
+      });
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole('button', { name: 'Marcar S02E05 de Severance como visto' }),
+      );
+      expect(
+        await screen.findByText('Sin conexión: para marcar hace falta internet.'),
+      ).toBeTruthy();
+      const button = await screen.findByRole('button', {
+        name: 'Marcar S02E05 de Severance como visto',
+      });
+      expect(button.getAttribute('aria-disabled')).toBe('false');
+      expect(watchOps(calls)).toHaveLength(1);
+    } finally {
+      onlineManager.setOnline(true);
+      vi.restoreAllMocks();
+    }
   });
 
   it('rolls back and says so when marking fails', async () => {

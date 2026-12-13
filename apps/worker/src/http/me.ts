@@ -14,23 +14,26 @@ me.get('/', requireUser, async (c) => {
 /** "HH:MM", 24 h. */
 const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
-/** An IANA zone the runtime knows (the same Intl data formats every time). */
+/**
+ * An IANA zone the runtime knows, stored in its canonical spelling
+ * ("utc" → "UTC"), so later comparisons and the PWA's zone list match.
+ */
 const timeZone = z
   .string()
   .min(1)
   .max(64)
-  .refine((tz) => {
+  .transform((tz, ctx) => {
     try {
-      new Intl.DateTimeFormat('en-US', { timeZone: tz });
-      return true;
+      return new Intl.DateTimeFormat('en-US', { timeZone: tz }).resolvedOptions().timeZone;
     } catch {
-      return false;
+      ctx.addIssue({ code: 'custom', message: 'unknown time zone' });
+      return z.NEVER;
     }
   });
 
 const settingsSchema = z
   .strictObject({
-    displayName: z.string().trim().min(1).max(60),
+    displayName: z.string().trim().min(1).max(64),
     timeZone,
     quietStart: clock,
     quietEnd: clock,

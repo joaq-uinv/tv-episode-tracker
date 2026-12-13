@@ -23,10 +23,9 @@ export function SignIn() {
   const [codes, setCodes] = useState<string[] | null>(null);
 
   // Nothing cached for a previous User may be shown to the next one.
-  useEffect(() => forgetUserData(qc), [qc]);
+  useEffect(() => void forgetUserData(qc), [qc]);
   const done = () => {
-    forgetUserData(qc);
-    void qc.invalidateQueries({ queryKey: keys.me });
+    void forgetUserData(qc).then(() => qc.invalidateQueries({ queryKey: keys.me }));
   };
 
   async function run(action: () => Promise<void>) {

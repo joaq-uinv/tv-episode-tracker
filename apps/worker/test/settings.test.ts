@@ -51,6 +51,13 @@ describe('settings', () => {
     });
   });
 
+  it('stores time zones in their canonical spelling', async () => {
+    const c = await signedIn();
+    const res = await patch(c, { timeZone: 'utc' });
+    expect(res.status).toBe(200);
+    expect((await res.json<Me>()).timeZone).toBe('UTC');
+  });
+
   it.each([
     {},
     { quietStart: '24:00' },
