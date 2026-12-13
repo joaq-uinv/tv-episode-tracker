@@ -1,5 +1,5 @@
 import { Link } from 'react-router';
-import { useBacklog, useMarkEpisodes } from '../api/hooks';
+import { useBacklog, useMarkEpisodes, useMarkingShows } from '../api/hooks';
 import { CheckIcon } from '../components/Check';
 import { Poster } from '../components/Poster';
 import { useSnackbar } from '../components/Snackbar';
@@ -11,6 +11,7 @@ export function Pendientes() {
   const backlog = useBacklog();
   const mark = useMarkEpisodes();
   const snack = useSnackbar();
+  const marking = useMarkingShows();
   const total = backlog.data?.reduce((n, g) => n + g.pending, 0) ?? 0;
   const now = Date.now();
 
@@ -55,9 +56,11 @@ export function Pendientes() {
                 type="button"
                 className="button primary pill"
                 aria-label={`Marcar ${code} de ${group.showName} como visto`}
-                // The card advances at once; a second tap must not mark the next one.
-                disabled={mark.isPending && mark.variables.showId === group.showId}
+                // The card advances at once; a second tap must not mark the next
+                // one. aria-disabled (not disabled) keeps keyboard focus here.
+                aria-disabled={marking.has(group.showId)}
                 onClick={() => {
+                  if (marking.has(group.showId)) return;
                   mark.mutate({ showId: group.showId, episodeIds: [next.id], watched: true });
                   snack({
                     text: `Marcado ${code}`,

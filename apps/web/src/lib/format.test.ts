@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { UpcomingEpisode } from '../api/types';
 import {
   airDateLabel,
+  dateLabel,
   dayLabel,
   episodeCode,
   episodeLabel,
@@ -37,6 +38,11 @@ describe('times in the User’s zone', () => {
     expect(airDateLabel({ airedAt: at, airPrecision: 'exact' }, BA)).toBe('12/11/2026 22:00');
     expect(airDateLabel({ airedAt: at, airPrecision: 'date' }, BA)).toBe('12/11/2026');
     expect(airDateLabel({ airedAt: null, airPrecision: 'none' }, BA)).toBe('Sin fecha');
+  });
+
+  it('shows other dates (e.g. passkeys) on the local calendar', () => {
+    expect(dateLabel(Date.parse('2026-12-10T08:00:00Z'), BA)).toBe('10/12/2026'); // 05:00 local
+    expect(dateLabel(Date.parse('2026-12-10T02:00:00Z'), BA)).toBe('09/12/2026'); // 23:00 local
   });
 
   it('shows a date-only Episode on the Catalog date, whatever the network zone', () => {

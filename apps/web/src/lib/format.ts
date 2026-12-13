@@ -82,6 +82,12 @@ export function airDateLabel(ep: Pick<Episode, 'airedAt' | 'airPrecision'>, time
   return `${pad(p.day)}/${pad(p.month)}/${p.year} ${pad(p.hour)}:${pad(p.minute)}`;
 }
 
+/** "10/12/2026": the local date of an instant (not for Episodes; see airDateLabel). */
+export function dateLabel(instant: number, timeZone: string): string {
+  const p = zonedParts(instant, timeZone);
+  return `${pad(p.day)}/${pad(p.month)}/${p.year}`;
+}
+
 /** Calendar-day key "YYYY-MM-DD" of an instant in `timeZone`. */
 export function dayKey(instant: number, timeZone: string): string {
   const p = zonedParts(instant, timeZone);
@@ -194,8 +200,12 @@ export function groupUpcoming(
     day.rows.push(added);
     seasonsOf.set(added, new Set([ep.season]));
   }
-  // A date-only Episode can sort after the next local day's exact ones.
-  return [...days.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  // A date-only Episode can sort after the next local day's exact ones;
+  // within a day, rows with a time come first, then "fecha sin hora".
+  const exactFirst = (r: UpcomingRow) => (r.time === 'fecha sin hora' ? 1 : 0);
+  return [...days.values()]
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map((day) => ({ ...day, rows: day.rows.sort((a, b) => exactFirst(a) - exactFirst(b)) }));
 }
 
 /** Up to two initials for a poster placeholder. */

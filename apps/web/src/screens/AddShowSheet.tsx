@@ -34,13 +34,20 @@ export function AddShowSheet({ show, onClose }: { show: SearchResult; onClose: (
     .filter((s) => s.episodes.length > 0);
   const chosenSeason = seasons.find((s) => s.season === season) ?? seasons[0];
   const targetId = episodeId ?? chosenSeason?.episodes[0]?.id;
-  const waitingForEpisodes = seenSome && targetId === undefined;
+  // With "Ya vi hasta…" ticked, adding waits for the Episodes to load.
+  const waitingForEpisodes = seenSome && (detail.isPending || detail.isError);
 
   async function add() {
     setBusy(true);
     setError(null);
     try {
       await track.mutateAsync({ showId: show.id, status });
+    } catch {
+      setError('No se pudo agregar. Probá de nuevo.');
+      setBusy(false);
+      return;
+    }
+    try {
       const all = seasons.flatMap((s) => s.episodes.map((e) => ({ ...e, showId: show.id })));
       const target = all.find((e) => e.id === targetId);
       if (seenSome && target) {
@@ -51,7 +58,10 @@ export function AddShowSheet({ show, onClose }: { show: SearchResult; onClose: (
       onClose();
       void navigate(`/series/${show.id}`);
     } catch {
-      setError('No se pudo agregar. Probá de nuevo.');
+      // Tracking is idempotent, so "Agregar" again just retries the marks.
+      setError(
+        'La serie quedó agregada, pero no se pudieron marcar los capítulos. Probá de nuevo.',
+      );
     } finally {
       setBusy(false);
     }
@@ -78,8 +88,16 @@ export function AddShowSheet({ show, onClose }: { show: SearchResult; onClose: (
         Ya vi hasta…
       </label>
       {seenSome && detail.isPending && <p className="muted small">Cargando capítulos…</p>}
+      {seenSome && detail.isError && (
+        <div className="row gap">
+          <p className="error small">No se pudieron cargar los capítulos.</p>
+          <button type="button" className="button" onClick={() => void detail.refetch()}>
+            Reintentar
+          </button>
+        </div>
+      )}
       {seenSome && detail.data && seasons.length === 0 && (
-        <p className="muted small">Todavía no salió ningún capítulo.</p>
+        <p className="muted small">Todavía no salió ningún capítulo: no hay nada para marcar.</p>
       )}
       {seenSome && seasons.length > 0 && (
         <div className="row gap">

@@ -7,7 +7,7 @@ import { authErrorMessage, registerPasskey } from '../auth/passkeys';
 import { Sheet } from '../components/Sheet';
 import { useSnackbar } from '../components/Snackbar';
 import { LoadError, Loading } from '../components/States';
-import { airDateLabel } from '../lib/format';
+import { dateLabel } from '../lib/format';
 
 /**
  * Ajustes, first cut (design §3.5 "Cuenta"): name, time zone, passkeys
@@ -79,9 +79,8 @@ export function Ajustes() {
               <span className="card-text">
                 <span className="title">{p.nickname ?? 'Passkey'}</span>
                 <span className="muted small">
-                  Creada {airDateLabel({ airedAt: p.createdAt, airPrecision: 'date' }, timeZone)}
-                  {p.lastUsedAt !== null &&
-                    ` · usada ${airDateLabel({ airedAt: p.lastUsedAt, airPrecision: 'date' }, timeZone)}`}
+                  Creada {dateLabel(p.createdAt, timeZone)}
+                  {p.lastUsedAt !== null && ` · usada ${dateLabel(p.lastUsedAt, timeZone)}`}
                 </span>
               </span>
               <button type="button" className="button" onClick={() => setRevoking(p)}>

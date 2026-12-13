@@ -1,5 +1,11 @@
 import type { ShowStatus } from '@tet/shared';
-import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import {
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useSnackbar } from '../components/Snackbar';
 import { api, isUnauthorized, newOpId } from './client';
@@ -22,6 +28,7 @@ export const keys = {
   show: (id: number) => ['show', id] as const,
   search: (q: string) => ['search', q] as const,
   passkeys: ['passkeys'] as const,
+  mark: ['mark'] as const,
 };
 
 /** The signed-in User; a 401 means "show the sign-in screen". */
@@ -105,7 +112,7 @@ export function watchOps(episodeIds: readonly number[], watched: boolean): Watch
 /** The Worker's limit per POST /watch-states (apps/worker/src/http/tracking.ts). */
 const MAX_OPS = 1000;
 
-interface MarkVars {
+export interface MarkVars {
   showId: number;
   episodeIds: number[];
   watched: boolean;
@@ -119,6 +126,7 @@ export function useMarkEpisodes() {
   const qc = useQueryClient();
   const snack = useSnackbar();
   return useMutation({
+    mutationKey: keys.mark,
     mutationFn: async ({ episodeIds, watched }: MarkVars) => {
       // POST /watch-states takes at most MAX_OPS ops; each op is idempotent,
       // so a failed chunk can be retried without duplicating the others.
@@ -156,6 +164,15 @@ export function useMarkEpisodes() {
     },
     onSettled: (_data, _error, { showId }) => invalidateTracking(qc, showId),
   });
+}
+
+/** Shows with a mark in flight, across every caller of useMarkEpisodes. */
+export function useMarkingShows(): ReadonlySet<number> {
+  const showIds = useMutationState({
+    filters: { mutationKey: keys.mark, status: 'pending' },
+    select: (m) => (m.state.variables as MarkVars | undefined)?.showId,
+  });
+  return new Set(showIds.filter((id): id is number => id !== undefined));
 }
 
 /** The Backlog without the given Episodes of one Show (optimistic "Visto"). */

@@ -105,6 +105,33 @@ describe('Pendientes', () => {
     ]);
   });
 
+  it('ignores a second tap while the first mark is in flight', async () => {
+    const two = { ...group, pending: 2, episodes: [...group.episodes, ep(72, 2, 6, now - HOUR)] };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { calls } = renderApp('/', async ({ method, path }) => {
+      if (path === '/me') return ME;
+      if (path === '/backlog') return { status: 200, body: { shows: [two] } };
+      if (method === 'POST' && path === '/watch-states') {
+        await held;
+        return { status: 200, body: {} };
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole('button', { name: 'Marcar S02E05 de Severance como visto' }),
+    );
+    const advanced = await screen.findByRole('button', {
+      name: 'Marcar S02E06 de Severance como visto',
+    });
+    expect(advanced.getAttribute('aria-disabled')).toBe('true');
+    await user.click(advanced);
+    release();
+    await waitFor(() => expect(advanced.getAttribute('aria-disabled')).toBe('false'));
+    expect(watchOps(calls)).toHaveLength(1);
+  });
+
   it('rolls back and says so when marking fails', async () => {
     renderApp('/', ({ method, path }) => {
       if (path === '/me') return ME;
