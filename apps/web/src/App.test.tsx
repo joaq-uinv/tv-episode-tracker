@@ -1,0 +1,129 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BacklogShow, ShowDetail } from './api/types';
+import { ME, renderApp, type Call } from './test/harness';
+
+afterEach(() => vi.unstubAllGlobals());
+
+const HOUR = 3_600_000;
+const ep = (id: number, season: number, number: number, airedAt: number | null) => ({
+  id,
+  season,
+  number,
+  name: `Capítulo ${number}`,
+  airedAt,
+  airPrecision: 'exact' as const,
+  isSpecial: false,
+});
+
+const watchOps = (calls: Call[]) =>
+  calls
+    .filter((c) => c.method === 'POST' && c.path === '/watch-states')
+    .map((c) => (c.body as { ops: { episodeId: number; watched: boolean }[] }).ops);
+
+describe('auth gate', () => {
+  it('shows the sign-in screen when /me answers 401', async () => {
+    renderApp('/', () => ({ status: 401, body: { error: 'unauthorized' } }));
+    expect(await screen.findByRole('button', { name: 'Ingresar con passkey' })).toBeTruthy();
+  });
+});
+
+describe('Pendientes', () => {
+  it('marks the Next Episode optimistically and undoes it', async () => {
+    const now = Date.now();
+    const group: BacklogShow = {
+      showId: 7,
+      showName: 'Severance',
+      posterUrl: null,
+      pending: 1,
+      latestAiredAt: now - HOUR,
+      episodes: [ep(71, 2, 5, now - HOUR)],
+    };
+    let backlog = [group];
+    const { calls } = renderApp('/', ({ method, path }) => {
+      if (path === '/me') return ME;
+      if (path === '/backlog') return { status: 200, body: { shows: backlog } };
+      if (method === 'POST' && path === '/watch-states') {
+        backlog = [];
+        return { status: 200, body: {} };
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole('button', { name: 'Marcar S02E05 de Severance como visto' }),
+    );
+    expect(await screen.findByText('Estás al día 🎉')).toBeTruthy();
+    expect(screen.getByText('Marcado S02E05')).toBeTruthy();
+    expect(watchOps(calls)).toEqual([[expect.objectContaining({ episodeId: 71, watched: true })]]);
+
+    await user.click(screen.getByRole('button', { name: 'Deshacer' }));
+    await waitFor(() => expect(watchOps(calls)).toHaveLength(2));
+    expect(watchOps(calls)[1]).toEqual([
+      expect.objectContaining({ episodeId: 71, watched: false }),
+    ]);
+  });
+});
+
+describe('Show detail', () => {
+  const now = Date.now();
+  const detail = (tracked: boolean): ShowDetail => ({
+    id: 7,
+    name: 'Severance',
+    status: 'Running',
+    posterUrl: null,
+    backgroundUrl: null,
+    networkCountry: 'US',
+    tracked: tracked ? { status: 'watching', addedAt: now - 100 * HOUR } : null,
+    seasons: [
+      {
+        season: 1,
+        episodes: [
+          { ...ep(1, 1, 1, now - 30 * HOUR), watched: false },
+          { ...ep(2, 1, 2, now - 20 * HOUR), watched: false },
+          { ...ep(3, 1, 3, now - 10 * HOUR), watched: false },
+          { ...ep(4, 1, 4, now + 10 * HOUR), watched: false },
+        ],
+      },
+    ],
+    specials: [],
+  });
+
+  it('offers to mark the earlier Unwatched Episodes too', async () => {
+    const { calls } = renderApp('/series/7', ({ method, path }) => {
+      if (path === '/me') return ME;
+      if (path === '/shows/7') return { status: 200, body: detail(true) };
+      if (method === 'POST' && path === '/watch-states') return { status: 200, body: {} };
+      return undefined;
+    });
+    const user = userEvent.setup();
+    expect(await screen.findByText('0 de 3 vistos')).toBeTruthy();
+    expect(
+      (screen.getByRole('checkbox', { name: 'S01E04 visto' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    await user.click(screen.getByRole('checkbox', { name: 'S01E03 visto' }));
+    const sheet = await screen.findByRole('dialog', {
+      name: '¿Marcar también los 2 anteriores?',
+    });
+    await user.click(within(sheet).getByRole('button', { name: 'Marcar 3' }));
+    await waitFor(() => expect(watchOps(calls)).toHaveLength(1));
+    expect(watchOps(calls)[0]!.map((o) => [o.episodeId, o.watched])).toEqual([
+      [1, true],
+      [2, true],
+      [3, true],
+    ]);
+  });
+
+  it('does not send Watch States for an untracked Show', async () => {
+    const { calls } = renderApp('/series/7', ({ path }) => {
+      if (path === '/me') return ME;
+      if (path === '/shows/7') return { status: 200, body: detail(false) };
+      return undefined;
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('checkbox', { name: 'S01E01 visto' }));
+    expect(await screen.findByText('Agregá la serie para marcar capítulos.')).toBeTruthy();
+    expect(watchOps(calls)).toHaveLength(0);
+  });
+});
