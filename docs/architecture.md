@@ -139,14 +139,14 @@ The main defence against leaks between Users is structural:
 | `POST /auth/logout` | End session |
 | `GET /auth/passkeys`, `DELETE /auth/passkeys/:id` | List / revoke own passkeys (any of them, the last one included: recovery codes still sign in) |
 | `GET /me`, `PATCH /me/settings` | Profile, time zone, quiet hours, digest, channels |
-| `GET /catalog/search?q=` | Search TVmaze (proxied, cached 1 h) |
-| `GET /shows?status=` | Tracked Shows with Next Episode and unwatched count |
-| `PUT /shows/:showId` | Track/update status `{ status }` (idempotent upsert; fetches Catalog on first add) |
-| `DELETE /shows/:showId` | Untrack |
-| `GET /shows/:showId` | Show detail: seasons, episodes, watch states |
-| `GET /backlog` | Backlog grouped by Show |
-| `GET /upcoming?days=14` | Upcoming Episodes |
-| `POST /watch-states` | Batch of ops `{ ops: [{ opId, episodeId, watched, changedAt }] }` — used for single toggles, "up to here", season, and the offline queue |
+| `GET /catalog/search?q=` | Search TVmaze (proxied, cached 1 h in the Cache API, which is a no-op on `*.workers.dev`). Results are saved as Show rows without Episodes so they get local ids; every `:showId` below is that local id |
+| `GET /shows?status=` | Tracked Shows with Next Episode id, Aired and Unwatched counts |
+| `PUT /shows/:showId` | Track/update status `{ status }` (idempotent upsert; loads the Show's Episodes from the Catalog the first time it is tracked or viewed) |
+| `DELETE /shows/:showId` | Untrack; also deletes the User's Watch States for its Episodes (FR-12) |
+| `GET /shows/:showId` | Show detail: seasons, episodes, watch states, Specials apart; also for an untracked Show (search result) |
+| `GET /backlog` | Backlog grouped by Show, most recently Aired first; at most 50 Episodes per Show plus the Show's full pending count |
+| `GET /upcoming?days=14` | Upcoming Episodes (`days` 1–30, at most 500) |
+| `POST /watch-states` | Batch of ops `{ ops: [{ opId, episodeId, watched, changedAt }] }` (at most 1000) — used for single toggles, "up to here", season, and the offline queue. Answers each op's result: `applied`, `duplicate` or `not_tracked` (Episodes only of Shows the User tracks) |
 | `POST /telegram/link-code` | Generate a one-time link code |
 | `DELETE /telegram/link` | Unlink chat |
 | `GET /trakt/oauth/start`, `GET /trakt/oauth/callback` | Link Trakt |
@@ -162,7 +162,7 @@ The main defence against leaks between Users is structural:
 
 | Path | Rule |
 |---|---|
-| `POST /watch-states` | Each op has a client-generated `opId` (UUID). Seen `opId` → skipped. Otherwise **last-write-wins on `changedAt`** against `watch_states.changed_at`; a change with an equal `changedAt` counts as already applied, and `first_watched_at` always keeps the earliest Watched time, even from a change that loses. The service clamps a client `changedAt` to at most the server's now plus 5 minutes, so a device with a wrong clock cannot freeze an Episode's state. Ops always carry the explicit target state and an explicit episode list (never "toggle" or "up to here" semantics on the server). |
+| `POST /watch-states` | Each op has a client-generated `opId` (UUID). Seen `opId` → skipped. An op for a Show the User does not track is refused and not recorded, so it applies if retried after tracking. The Watch State upserts and the `applied_ops` inserts for a batch run in one D1 transaction, each a single statement over the ops sent as one JSON parameter, so a batch costs a constant number of queries however many ops it has. Otherwise **last-write-wins on `changedAt`** against `watch_states.changed_at`; a change with an equal `changedAt` counts as already applied, and `first_watched_at` always keeps the earliest Watched time, even from a change that loses. The service clamps a client `changedAt` to at most the server's now plus 5 minutes, so a device with a wrong clock cannot freeze an Episode's state. Ops always carry the explicit target state and an explicit episode list (never "toggle" or "up to here" semantics on the server). |
 | `PUT /shows/:id` | Upsert; same body twice = same state. |
 | Telegram webhook | Insert `update_id` into `telegram_updates` first; conflict → return 200 and do nothing. Respond 200 quickly; heavy work stays bounded. |
 | Telegram callback buttons | Map to the same `watch-states` service with `opId = "tg:" + callback_query.id`. |
@@ -184,7 +184,7 @@ Cron: `*/5 * * * *`. The dispatcher runs, in priority order:
 | 2. `detectAired` | every tick | For Episodes whose `aired_at` is in `(last_run, now]`: for each User tracking the Show as Watching and not having the Episode Watched → create `new_episode` alert (unique constraint absorbs re-runs). `deliver_after` = now or end of Quiet Hours. Specials excluded. |
 | 3. `traktPush` | every tick | Process up to N outbox items with backoff (1 m, 5 m, 30 m, 2 h, 12 h). |
 | 4. `traktPull` | every 15 min per User | `GET /sync/last_activities`; if `episodes.watched_at` changed → `GET /sync/history/episodes?start_at=cursor` (paginated across ticks) → apply LWW. |
-| 5. `catalogRefresh` | hourly + on demand | `GET /updates/shows?since=day` once; for each tracked Show whose TVmaze `updated` > ours, `GET /shows/:id?embed=episodes` (one Show per subrequest, cursor across ticks). Recompute `aired_at`; record changes in `episode_air_history`; if an already-alerted Episode moved later → `postponement` alert. Shows that are tracked but not yet refreshed in 24 h are refreshed regardless. |
+| 5. `catalogRefresh` | hourly + on demand | `GET /updates/shows?since=day` once; for each tracked Show whose TVmaze `updated` > ours, `GET /shows/:id` plus `GET /shows/:id/episodes?specials=1` (two subrequests per Show, since `embed=episodes` leaves Specials out; cursor across ticks). Recompute `aired_at`; record changes in `episode_air_history`; if an already-alerted Episode moved later → `postponement` alert. Shows that are tracked but not yet refreshed in 24 h are refreshed regardless. |
 | 6. `traktReconcile` | daily 05:00 ART per User | `GET /sync/watched/shows` (paginated if needed) and diff (ADR 0004). |
 | 7. `weeklyDigest` | Mondays 09:00 per User TZ | Create a `digest` alert. |
 | 8. `housekeeping` | daily | Purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops`. |
@@ -192,8 +192,8 @@ Cron: `*/5 * * * *`. The dispatcher runs, in priority order:
 After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a step's 3rd consecutive failure enqueue a `system` alert to the Owner (rate-limited to 1/hour/job).
 
 **Air time computation** (`packages/shared/src/domain/airedAt.ts`, pure):
-- `airstamp` present → `aired_at = airstamp`, precision `exact`.
-- only `airdate` → `aired_at = airdate 23:59:59` in `network_time_zone` (or the web channel's country zone), precision `date`.
+- `airstamp` and `airtime` present → `aired_at = airstamp`, precision `exact`.
+- only `airdate` (an `airstamp` with an empty `airtime` also counts as date-only) → `aired_at = airdate 23:59:59` in `network_time_zone` (or the web channel's country zone), precision `date`. With no zone at all, UTC.
 - neither → `aired_at = null`, precision `none`.
 
 **Quiet Hours** (`deliverAfter(now, user)`, pure): if `now` in the User's local window `[quiet_start, quiet_end)`, return today's/tomorrow's `quiet_end` in the User's zone, else `now`.

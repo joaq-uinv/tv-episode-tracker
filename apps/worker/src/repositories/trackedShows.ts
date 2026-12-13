@@ -1,10 +1,41 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { ShowStatus } from '@tet/shared';
 import type { Db } from '../db/client';
-import { trackedShows } from '../db/schema';
+import { episodes, trackedShows, watchStates } from '../db/schema';
 import type { UserId } from './userId';
 
 export type TrackedShow = typeof trackedShows.$inferSelect;
+
+/** A Tracked Show with its progress, for "Mis series" (spec FR-13, design §3.3). */
+export interface TrackedShowOverview {
+  showId: number;
+  status: ShowStatus;
+  name: string;
+  posterUrl: string | null;
+  /** Aired non-Special Episodes. */
+  aired: number;
+  /** Aired non-Special Episodes the User has not Watched. */
+  unwatched: number;
+  nextEpisodeId: number | null;
+}
+
+/** An Episode row joined with its Show's name, for the Backlog and Upcoming views. */
+export interface EpisodeWithShow {
+  id: number;
+  showId: number;
+  showName: string;
+  posterUrl: string | null;
+  season: number;
+  number: number;
+  name: string | null;
+  airedAt: number | null;
+  airPrecision: 'exact' | 'date' | 'none';
+  isSpecial: boolean;
+}
+
+const episodeWithShow = sql`e.id as "id", e.show_id as "showId", s.name as "showName",
+  s.poster_url as "posterUrl", e.season as "season", e.number as "number", e.name as "name",
+  e.aired_at as "airedAt", e.air_precision as "airPrecision", e.is_special as "isSpecial"`;
 
 export function trackedShowsRepository(db: Db) {
   const owned = (userId: UserId, showId: number) =>
@@ -27,12 +58,96 @@ export function trackedShowsRepository(db: Db) {
         .values({ userId, showId, status, addedAt: now, statusChangedAt: now })
         .onConflictDoUpdate({
           target: [trackedShows.userId, trackedShows.showId],
-          set: { status, statusChangedAt: now },
+          set: {
+            status,
+            // Only a real change moves the timestamp, so a retried PUT is a no-op.
+            statusChangedAt: sql`case when ${trackedShows.status} = excluded.status
+              then ${trackedShows.statusChangedAt} else excluded.status_changed_at end`,
+          },
         });
     },
 
-    async remove(userId: UserId, showId: number): Promise<void> {
-      await db.delete(trackedShows).where(owned(userId, showId));
+    /**
+     * Untracks a Show and forgets the User's Watch States for its Episodes
+     * (spec FR-12), in one transaction. Returns false if it was not tracked.
+     */
+    async remove(userId: UserId, showId: number): Promise<boolean> {
+      const [removed] = await db.batch([
+        db.delete(trackedShows).where(owned(userId, showId)).returning({ id: trackedShows.showId }),
+        db
+          .delete(watchStates)
+          .where(
+            and(
+              eq(watchStates.userId, userId),
+              inArray(
+                watchStates.episodeId,
+                db.select({ id: episodes.id }).from(episodes).where(eq(episodes.showId, showId)),
+              ),
+            ),
+          ),
+      ]);
+      return removed.length > 0;
+    },
+
+    /** Tracked Shows with progress and Next Episode, optionally by Show Status. */
+    async overview(
+      userId: UserId,
+      status: ShowStatus | undefined,
+      now: number,
+    ): Promise<TrackedShowOverview[]> {
+      const pending = sql`e.show_id = ts.show_id and e.is_special = 0 and e.aired_at <= ${now}`;
+      const unwatched = sql`not exists (select 1 from watch_states w
+        where w.user_id = ts.user_id and w.episode_id = e.id and w.watched = 1)`;
+      const rows = await db.all<TrackedShowOverview>(sql`
+        select ts.show_id as "showId", ts.status as "status", s.name as "name",
+          s.poster_url as "posterUrl",
+          (select count(*) from episodes e where ${pending}) as "aired",
+          (select count(*) from episodes e where ${pending} and ${unwatched}) as "unwatched",
+          (select e.id from episodes e where ${pending} and ${unwatched}
+            order by e.aired_at, e.season, e.number, e.id limit 1) as "nextEpisodeId"
+        from tracked_shows ts join shows s on s.id = ts.show_id
+        where ts.user_id = ${userId} ${status ? sql`and ts.status = ${status}` : sql``}
+        order by s.name collate nocase, s.id`);
+      return rows;
+    },
+
+    /**
+     * Aired, Unwatched, non-Special Episodes of the User's Watching shows
+     * (the Backlog), at most `perShow` per Show in air order, with each
+     * Show's full count.
+     */
+    async backlogEpisodes(
+      userId: UserId,
+      now: number,
+      perShow: number,
+    ): Promise<(EpisodeWithShow & { pendingInShow: number })[]> {
+      return db.all(sql`
+        select * from (
+          select ${episodeWithShow},
+            row_number() over (partition by e.show_id
+              order by e.aired_at, e.season, e.number, e.id) as "rank",
+            count(*) over (partition by e.show_id) as "pendingInShow"
+          from tracked_shows ts
+          join shows s on s.id = ts.show_id
+          join episodes e on e.show_id = ts.show_id
+          where ts.user_id = ${userId} and ts.status = 'watching'
+            and e.is_special = 0 and e.aired_at <= ${now}
+            and not exists (select 1 from watch_states w
+              where w.user_id = ts.user_id and w.episode_id = e.id and w.watched = 1)
+        ) where "rank" <= ${perShow}`);
+    },
+
+    /** Non-Special Episodes of Watching shows airing in (from, until]. */
+    upcomingEpisodes(userId: UserId, from: number, until: number): Promise<EpisodeWithShow[]> {
+      return db.all(sql`
+        select ${episodeWithShow}
+        from tracked_shows ts
+        join shows s on s.id = ts.show_id
+        join episodes e on e.show_id = ts.show_id
+        where ts.user_id = ${userId} and ts.status = 'watching' and e.is_special = 0
+          and e.aired_at > ${from} and e.aired_at <= ${until}
+        order by e.aired_at, e.season, e.number, e.id
+        limit 500`);
     },
   };
 }
