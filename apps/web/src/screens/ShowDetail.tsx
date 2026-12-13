@@ -6,7 +6,8 @@ import {
   type ShowStatus,
 } from '@tet/shared';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { useNavigate, useParams, useSearchParams } from 'react-router';
+import { ApiError } from '../api/client';
 import { useMarkEpisodes, useMe, useShow, useTrack, useUntrack } from '../api/hooks';
 import type { ShowDetail as Detail, ShowEpisode } from '../api/types';
 import { CheckIcon } from '../components/Check';
@@ -30,14 +31,35 @@ const AIRING_LABEL: Record<string, string> = {
 export function ShowDetail() {
   const params = useParams();
   const showId = Number(params.id);
-  const show = useShow(showId);
+  const valid = Number.isSafeInteger(showId) && showId > 0;
+  const show = useShow(showId, valid);
+  const navigate = useNavigate();
+  // Detail is pushed over any tab (design §2): go back where the User came from.
+  const canGoBack = (window.history.state as { idx?: number } | null)?.idx;
+  const notFound = !valid || (show.error instanceof ApiError && show.error.status === 404);
   return (
     <>
       <header className="screen-header row">
-        <Link to=".." relative="path" className="link" aria-label="Volver">
+        <button
+          type="button"
+          className="link"
+          onClick={() => void (canGoBack ? navigate(-1) : navigate('/series'))}
+        >
           ‹ Volver
-        </Link>
+        </button>
       </header>
+      {notFound ? (
+        <p className="muted center">No encontramos esa serie.</p>
+      ) : (
+        <ShowState show={show} />
+      )}
+    </>
+  );
+}
+
+function ShowState({ show }: { show: ReturnType<typeof useShow> }) {
+  return (
+    <>
       {show.isPending && <Loading />}
       {show.isError && <LoadError error={show.error} retry={() => void show.refetch()} />}
       {show.data && <Body show={show.data} />}
@@ -223,10 +245,12 @@ function Season({
   onMarkAll: (episodes: Ep[]) => void;
   onUpToHere?: (ep: Ep) => void;
 }) {
+  // Opened once from the Next Episode; marking must not collapse the season in use.
+  const [initiallyOpen] = useState(open);
   const seen = episodes.filter((e) => e.watched).length;
   const pendingAired = episodes.some((e) => !e.watched && e.airedAt !== null && e.airedAt <= now);
   return (
-    <details className="season" open={open}>
+    <details className="season" open={initiallyOpen}>
       <summary>
         <span className="strong">{title}</span>
         <span className="muted tabular">

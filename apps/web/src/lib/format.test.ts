@@ -39,6 +39,22 @@ describe('times in the User’s zone', () => {
     expect(airDateLabel({ airedAt: null, airPrecision: 'none' }, BA)).toBe('Sin fecha');
   });
 
+  it('shows a date-only Episode on the Catalog date, whatever the network zone', () => {
+    // 2026-11-13 23:59:59 in each network's zone (architecture §6).
+    const endOfDay = {
+      'Pacific/Honolulu': '2026-11-14T09:59:59Z',
+      'America/New_York': '2026-11-14T04:59:59Z',
+      UTC: '2026-11-13T23:59:59Z',
+      'Asia/Tokyo': '2026-11-13T14:59:59Z',
+      'Pacific/Auckland': '2026-11-13T10:59:59Z', // UTC+13 in November
+    };
+    for (const instant of Object.values(endOfDay)) {
+      const airedAt = Date.parse(instant);
+      expect(airDateLabel({ airedAt, airPrecision: 'date' }, BA)).toBe('13/11/2026');
+      expect(airDateLabel({ airedAt, airPrecision: 'date' }, 'Asia/Tokyo')).toBe('13/11/2026');
+    }
+  });
+
   it('labels days relative to today, by the local calendar', () => {
     expect(dayLabel(Date.parse('2026-12-11T02:30:00Z'), NOW, BA)).toBe('Hoy'); // 23:30 local
     expect(dayLabel(Date.parse('2026-12-11T03:30:00Z'), NOW, BA)).toBe('Mañana'); // 00:30 local
@@ -74,6 +90,21 @@ describe('groupUpcoming', () => {
     airedAt,
     airPrecision,
     isSpecial: false,
+  });
+
+  it('files a date-only Episode under its Catalog date, in day order', () => {
+    const days = groupUpcoming(
+      [
+        ep(1, 1, 1, Date.parse('2026-12-12T03:30:00Z')), // Sat 00:30 local
+        ep(2, 1, 1, Date.parse('2026-12-12T04:59:59Z'), 'date'), // Fri 11/12 in New York
+      ],
+      NOW,
+      BA,
+    );
+    expect(days.map((d) => [d.label, d.rows.map((r) => r.showId)])).toEqual([
+      ['Mañana', [2]],
+      ['Sábado 12/12', [1]],
+    ]);
   });
 
   it('groups by local day and collapses a Release Batch into one row', () => {

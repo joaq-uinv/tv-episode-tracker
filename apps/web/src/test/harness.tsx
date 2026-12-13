@@ -11,7 +11,8 @@ export interface Call {
   body: unknown;
 }
 
-type Handler = (call: Call) => { status: number; body?: unknown } | undefined;
+type Answer = { status: number; body?: unknown } | undefined;
+type Handler = (call: Call) => Answer | Promise<Answer>;
 
 /**
  * Renders the app at `path` against a fake /api: `handler` answers each
@@ -21,19 +22,17 @@ export function renderApp(path: string, handler: Handler) {
   const calls: Call[] = [];
   vi.stubGlobal(
     'fetch',
-    vi.fn((input: string, init: RequestInit = {}) => {
+    vi.fn(async (input: string, init: RequestInit = {}) => {
       const call: Call = {
         method: init.method ?? 'GET',
         path: input.replace(/^\/api/, ''),
         body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
       };
       calls.push(call);
-      const answer = handler(call) ?? { status: 404, body: { error: 'not_found' } };
-      const res =
-        answer.status === 204
-          ? new Response(null, { status: 204 })
-          : Response.json(answer.body ?? {}, { status: answer.status });
-      return Promise.resolve(res);
+      const answer = (await handler(call)) ?? { status: 404, body: { error: 'not_found' } };
+      return answer.status === 204
+        ? new Response(null, { status: 204 })
+        : Response.json(answer.body ?? {}, { status: answer.status });
     }),
   );
   const qc = makeQueryClient();

@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
-import { keys } from '../api/hooks';
+import { useEffect, useState, type FormEvent } from 'react';
+import { forgetUserData, keys } from '../api/hooks';
 import {
   authErrorMessage,
   registerPasskey,
@@ -22,7 +22,12 @@ export function SignIn() {
   const [name, setName] = useState('');
   const [codes, setCodes] = useState<string[] | null>(null);
 
-  const done = () => void qc.invalidateQueries({ queryKey: keys.me });
+  // Nothing cached for a previous User may be shown to the next one.
+  useEffect(() => forgetUserData(qc), [qc]);
+  const done = () => {
+    forgetUserData(qc);
+    void qc.invalidateQueries({ queryKey: keys.me });
+  };
 
   async function run(action: () => Promise<void>) {
     setBusy(true);

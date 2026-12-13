@@ -24,8 +24,17 @@ export function AddShowSheet({ show, onClose }: { show: SearchResult; onClose: (
   const navigate = useNavigate();
   // Loading the detail fetches the Show's Episodes from the Catalog once.
   const detail = useShow(show.id, seenSome);
-  const seasons = detail.data?.seasons ?? [];
+  // Only Aired Episodes can be Watched: list those, and seasons that have one.
+  const now = Date.now();
+  const seasons = (detail.data?.seasons ?? [])
+    .map((s) => ({
+      ...s,
+      episodes: s.episodes.filter((e) => e.airedAt !== null && e.airedAt <= now),
+    }))
+    .filter((s) => s.episodes.length > 0);
   const chosenSeason = seasons.find((s) => s.season === season) ?? seasons[0];
+  const targetId = episodeId ?? chosenSeason?.episodes[0]?.id;
+  const waitingForEpisodes = seenSome && targetId === undefined;
 
   async function add() {
     setBusy(true);
@@ -33,7 +42,7 @@ export function AddShowSheet({ show, onClose }: { show: SearchResult; onClose: (
     try {
       await track.mutateAsync({ showId: show.id, status });
       const all = seasons.flatMap((s) => s.episodes.map((e) => ({ ...e, showId: show.id })));
-      const target = all.find((e) => e.id === (episodeId ?? chosenSeason?.episodes[0]?.id));
+      const target = all.find((e) => e.id === targetId);
       if (seenSome && target) {
         const ids = upToHere(all, target).map((e) => e.id);
         await mark.mutateAsync({ showId: show.id, episodeIds: ids, watched: true });
@@ -69,6 +78,9 @@ export function AddShowSheet({ show, onClose }: { show: SearchResult; onClose: (
         Ya vi hasta…
       </label>
       {seenSome && detail.isPending && <p className="muted small">Cargando capítulos…</p>}
+      {seenSome && detail.data && seasons.length === 0 && (
+        <p className="muted small">Todavía no salió ningún capítulo.</p>
+      )}
       {seenSome && seasons.length > 0 && (
         <div className="row gap">
           <label className="field">
@@ -89,10 +101,7 @@ export function AddShowSheet({ show, onClose }: { show: SearchResult; onClose: (
           </label>
           <label className="field">
             Capítulo
-            <select
-              value={episodeId ?? chosenSeason?.episodes[0]?.id}
-              onChange={(e) => setEpisodeId(Number(e.target.value))}
-            >
+            <select value={targetId} onChange={(e) => setEpisodeId(Number(e.target.value))}>
               {chosenSeason?.episodes.map((e) => (
                 <option key={e.id} value={e.id}>
                   E{e.number}
@@ -112,7 +121,12 @@ export function AddShowSheet({ show, onClose }: { show: SearchResult; onClose: (
         <button type="button" className="button" onClick={onClose}>
           Cancelar
         </button>
-        <button type="button" className="button primary" disabled={busy} onClick={() => void add()}>
+        <button
+          type="button"
+          className="button primary"
+          disabled={busy || waitingForEpisodes}
+          onClick={() => void add()}
+        >
           Agregar
         </button>
       </div>

@@ -51,6 +51,9 @@ export function signInWithRecoveryCode(code: string) {
 
 /** A Spanish message for a failed auth attempt. */
 export function authErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.name === 'InvalidStateError') {
+    return 'Este dispositivo ya tiene una passkey registrada.';
+  }
   if (error instanceof Error && error.name === 'NotAllowedError') {
     return 'Se canceló o venció el pedido de la passkey.';
   }

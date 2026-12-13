@@ -60,12 +60,26 @@ export function timeOfDay(instant: number, timeZone: string): string {
   return `${pad(p.hour)}:${pad(p.minute)}`;
 }
 
+/**
+ * The Catalog's calendar date of a date-only Episode, "YYYY-MM-DD".
+ * Its instant is 23:59:59 on that date in the network's zone (architecture
+ * §6), which the PWA does not know; 13:59:59 local, ten hours earlier,
+ * falls on that same UTC date for any offset from UTC-10 to UTC+13, so the
+ * date reads the same in every User's zone.
+ */
+export function catalogDate(airedAt: number): string {
+  return new Date(airedAt - 10 * 3_600_000).toISOString().slice(0, 10);
+}
+
 /** "12/11/2026 22:00", or only the date for date-only Episodes, or "Sin fecha". */
 export function airDateLabel(ep: Pick<Episode, 'airedAt' | 'airPrecision'>, timeZone: string) {
   if (ep.airedAt === null || ep.airPrecision === 'none') return 'Sin fecha';
+  if (ep.airPrecision === 'date') {
+    const [y, m, d] = catalogDate(ep.airedAt).split('-');
+    return `${d}/${m}/${y}`;
+  }
   const p = zonedParts(ep.airedAt, timeZone);
-  const date = `${pad(p.day)}/${pad(p.month)}/${p.year}`;
-  return ep.airPrecision === 'exact' ? `${date} ${pad(p.hour)}:${pad(p.minute)}` : date;
+  return `${pad(p.day)}/${pad(p.month)}/${p.year} ${pad(p.hour)}:${pad(p.minute)}`;
 }
 
 /** Calendar-day key "YYYY-MM-DD" of an instant in `timeZone`. */
@@ -74,20 +88,34 @@ export function dayKey(instant: number, timeZone: string): string {
   return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
 }
 
+/** The day an Episode is listed under: local for exact times, else the Catalog's date. */
+export function episodeDayKey(ep: Pick<Episode, 'airedAt' | 'airPrecision'>, timeZone: string) {
+  if (ep.airedAt === null) return null;
+  return ep.airPrecision === 'exact' ? dayKey(ep.airedAt, timeZone) : catalogDate(ep.airedAt);
+}
+
+const toUtcDay = (k: string) => Date.parse(`${k}T00:00:00Z`) / 86_400_000;
+
 /** Whole days from `now`'s day to `instant`'s day, in `timeZone`. */
 export function dayDiff(instant: number, now: number, timeZone: string): number {
-  const toUtcDay = (k: string) => Date.parse(`${k}T00:00:00Z`) / 86_400_000;
   return Math.round(toUtcDay(dayKey(instant, timeZone)) - toUtcDay(dayKey(now, timeZone)));
 }
 
-/** "Hoy", "Mañana", or "Jueves 11/12" (design §3.2). */
-export function dayLabel(instant: number, now: number, timeZone: string): string {
-  const diff = dayDiff(instant, now, timeZone);
+const weekdayFormat = new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: 'UTC' });
+
+/** "Hoy", "Mañana", or "Jueves 11/12" for a day key (design §3.2). */
+export function dayLabelOfKey(key: string, now: number, timeZone: string): string {
+  const diff = Math.round(toUtcDay(key) - toUtcDay(dayKey(now, timeZone)));
   if (diff === 0) return 'Hoy';
   if (diff === 1) return 'Mañana';
-  const p = zonedParts(instant, timeZone);
-  const weekday = p.weekday.charAt(0).toUpperCase() + p.weekday.slice(1);
-  return `${weekday} ${pad(p.day)}/${pad(p.month)}`;
+  const weekday = weekdayFormat.format(Date.parse(`${key}T12:00:00Z`));
+  const [, m, d] = key.split('-');
+  return `${weekday.charAt(0).toUpperCase() + weekday.slice(1)} ${d}/${m}`;
+}
+
+/** "Hoy", "Mañana", or "Jueves 11/12" for an instant in `timeZone`. */
+export function dayLabel(instant: number, now: number, timeZone: string): string {
+  return dayLabelOfKey(dayKey(instant, timeZone), now, timeZone);
 }
 
 /** "hace 2 h", "hace 3 días", "recién" (design §3.1). */
@@ -134,15 +162,15 @@ export function groupUpcoming(
   now: number,
   timeZone: string,
 ): UpcomingDay[] {
-  const days: UpcomingDay[] = [];
+  const days = new Map<string, UpcomingDay>();
   const seasonsOf = new Map<UpcomingRow, Set<number>>();
   for (const ep of episodes) {
-    if (ep.airedAt === null) continue;
-    const key = dayKey(ep.airedAt, timeZone);
-    let day = days.at(-1);
-    if (!day || day.key !== key) {
-      day = { key, label: dayLabel(ep.airedAt, now, timeZone), rows: [] };
-      days.push(day);
+    const key = episodeDayKey(ep, timeZone);
+    if (ep.airedAt === null || key === null) continue;
+    let day = days.get(key);
+    if (!day) {
+      day = { key, label: dayLabelOfKey(key, now, timeZone), rows: [] };
+      days.set(key, day);
     }
     const batchKey = `${ep.showId}:${ep.airedAt}`;
     const row = day.rows.find((r) => r.key === batchKey);
@@ -166,7 +194,8 @@ export function groupUpcoming(
     day.rows.push(added);
     seasonsOf.set(added, new Set([ep.season]));
   }
-  return days;
+  // A date-only Episode can sort after the next local day's exact ones.
+  return [...days.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
 /** Up to two initials for a poster placeholder. */

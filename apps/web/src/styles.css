@@ -682,7 +682,7 @@ h2 {
 }
 
 .snackbar button {
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 12px;
   border: 0;
   background: none;
@@ -691,6 +691,13 @@ h2 {
   font-weight: 700;
   text-decoration: underline;
   cursor: pointer;
+}
+
+@media (min-width: 900px) {
+  .snackbar-slot {
+    bottom: 24px;
+    left: 200px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

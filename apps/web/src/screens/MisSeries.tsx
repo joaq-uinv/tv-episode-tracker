@@ -1,7 +1,7 @@
 import type { ShowStatus } from '@tet/shared';
-import { useDeferredValue, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
-import { useSearch, useTrackedShows } from '../api/hooks';
+import { useDebounced, useSearch, useTrackedShows } from '../api/hooks';
 import type { SearchResult } from '../api/types';
 import { Poster } from '../components/Poster';
 import { LoadError, Loading } from '../components/States';
@@ -12,7 +12,7 @@ import { AddShowSheet } from './AddShowSheet';
 export function MisSeries() {
   const [filter, setFilter] = useState<ShowStatus>('watching');
   const [query, setQuery] = useState('');
-  const deferred = useDeferredValue(query.trim());
+  const deferred = useDebounced(query.trim());
   const [adding, setAdding] = useState<SearchResult | null>(null);
   const shows = useTrackedShows();
   const search = useSearch(deferred);

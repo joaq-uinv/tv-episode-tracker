@@ -55,6 +55,8 @@ export function Pendientes() {
                 type="button"
                 className="button primary pill"
                 aria-label={`Marcar ${code} de ${group.showName} como visto`}
+                // The card advances at once; a second tap must not mark the next one.
+                disabled={mark.isPending && mark.variables.showId === group.showId}
                 onClick={() => {
                   mark.mutate({ showId: group.showId, episodeIds: [next.id], watched: true });
                   snack({

@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { api } from '../api/client';
+import { api, ApiError } from '../api/client';
 import { keys, useLogout, useMe, usePasskeys } from '../api/hooks';
 import type { PasskeySummary } from '../api/types';
 import { authErrorMessage, registerPasskey } from '../auth/passkeys';
@@ -27,7 +27,12 @@ export function Ajustes() {
   const add = useMutation({
     mutationFn: () => registerPasskey(),
     onSuccess: () => snack({ text: 'Passkey agregada.' }),
-    onError: (e) => setError(authErrorMessage(e)),
+    onError: (e) =>
+      setError(
+        e instanceof ApiError && e.status === 409
+          ? 'Esa passkey ya está registrada.'
+          : authErrorMessage(e),
+      ),
     onSettled: () => void qc.invalidateQueries({ queryKey: keys.passkeys }),
   });
   const revoke = useMutation({

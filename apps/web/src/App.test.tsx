@@ -29,22 +29,60 @@ describe('auth gate', () => {
   });
 });
 
+describe('session', () => {
+  it('goes back to sign-in when a request answers 401 mid-session', async () => {
+    let signedIn = true;
+    renderApp('/', ({ path }) => {
+      if (!signedIn) return { status: 401, body: { error: 'unauthorized' } };
+      if (path === '/me') return ME;
+      if (path === '/backlog') {
+        signedIn = false;
+        return { status: 401, body: { error: 'unauthorized' } };
+      }
+      return undefined;
+    });
+    expect(await screen.findByRole('button', { name: 'Ingresar con passkey' })).toBeTruthy();
+  });
+
+  it('signs out to the sign-in screen', async () => {
+    let signedIn = true;
+    const { calls } = renderApp('/ajustes', ({ method, path }) => {
+      if (method === 'POST' && path === '/auth/logout') {
+        signedIn = false;
+        return { status: 204 };
+      }
+      if (!signedIn) return { status: 401, body: { error: 'unauthorized' } };
+      if (path === '/me') return ME;
+      if (path === '/auth/passkeys') return { status: 200, body: { passkeys: [] } };
+      return undefined;
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Cerrar sesión' }));
+    expect(await screen.findByRole('button', { name: 'Ingresar con passkey' })).toBeTruthy();
+    expect(calls.some((c) => c.path === '/auth/logout')).toBe(true);
+  });
+});
+
 describe('Pendientes', () => {
+  const now = Date.now();
+  const group: BacklogShow = {
+    showId: 7,
+    showName: 'Severance',
+    posterUrl: null,
+    pending: 1,
+    latestAiredAt: now - HOUR,
+    episodes: [ep(71, 2, 5, now - HOUR)],
+  };
+
   it('marks the Next Episode optimistically and undoes it', async () => {
-    const now = Date.now();
-    const group: BacklogShow = {
-      showId: 7,
-      showName: 'Severance',
-      posterUrl: null,
-      pending: 1,
-      latestAiredAt: now - HOUR,
-      episodes: [ep(71, 2, 5, now - HOUR)],
-    };
     let backlog = [group];
-    const { calls } = renderApp('/', ({ method, path }) => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { calls } = renderApp('/', async ({ method, path }) => {
       if (path === '/me') return ME;
       if (path === '/backlog') return { status: 200, body: { shows: backlog } };
       if (method === 'POST' && path === '/watch-states') {
+        await held;
         backlog = [];
         return { status: 200, body: {} };
       }
@@ -54,8 +92,10 @@ describe('Pendientes', () => {
     await user.click(
       await screen.findByRole('button', { name: 'Marcar S02E05 de Severance como visto' }),
     );
+    // The card is gone while the server has not answered yet.
     expect(await screen.findByText('Estás al día 🎉')).toBeTruthy();
     expect(screen.getByText('Marcado S02E05')).toBeTruthy();
+    release();
     expect(watchOps(calls)).toEqual([[expect.objectContaining({ episodeId: 71, watched: true })]]);
 
     await user.click(screen.getByRole('button', { name: 'Deshacer' }));
@@ -63,6 +103,26 @@ describe('Pendientes', () => {
     expect(watchOps(calls)[1]).toEqual([
       expect.objectContaining({ episodeId: 71, watched: false }),
     ]);
+  });
+
+  it('rolls back and says so when marking fails', async () => {
+    renderApp('/', ({ method, path }) => {
+      if (path === '/me') return ME;
+      if (path === '/backlog') return { status: 200, body: { shows: [group] } };
+      if (method === 'POST' && path === '/watch-states') {
+        return { status: 503, body: { error: 'unavailable' } };
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole('button', { name: 'Marcar S02E05 de Severance como visto' }),
+    );
+    expect(await screen.findByText('No se pudo guardar. Probá de nuevo.')).toBeTruthy();
+    expect(
+      await screen.findByRole('button', { name: 'Marcar S02E05 de Severance como visto' }),
+    ).toBeTruthy();
+    expect(screen.queryByText('Deshacer')).toBeNull();
   });
 });
 
@@ -113,6 +173,11 @@ describe('Show detail', () => {
       [2, true],
       [3, true],
     ]);
+  });
+
+  it('shows not found for an id that is not a Show id', async () => {
+    renderApp('/series/abc', ({ path }) => (path === '/me' ? ME : undefined));
+    expect(await screen.findByText('No encontramos esa serie.')).toBeTruthy();
   });
 
   it('does not send Watch States for an untracked Show', async () => {

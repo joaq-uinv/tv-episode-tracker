@@ -1,5 +1,7 @@
 import type { ShowStatus } from '@tet/shared';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useSnackbar } from '../components/Snackbar';
 import { api, isUnauthorized, newOpId } from './client';
 import type {
   BacklogShow,
@@ -70,6 +72,16 @@ export const useSearch = (q: string) =>
     staleTime: 60 * 60_000,
   });
 
+/** `value`, once it has stopped changing for `ms` (search-as-you-type). */
+export function useDebounced<T>(value: T, ms = 300): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(timer);
+  }, [value, ms]);
+  return settled;
+}
+
 export const usePasskeys = () =>
   useQuery({
     queryKey: keys.passkeys,
@@ -90,6 +102,9 @@ export function watchOps(episodeIds: readonly number[], watched: boolean): Watch
   return episodeIds.map((episodeId) => ({ opId: newOpId(), episodeId, watched, changedAt }));
 }
 
+/** The Worker's limit per POST /watch-states (apps/worker/src/http/tracking.ts). */
+const MAX_OPS = 1000;
+
 interface MarkVars {
   showId: number;
   episodeIds: number[];
@@ -102,9 +117,16 @@ interface MarkVars {
  */
 export function useMarkEpisodes() {
   const qc = useQueryClient();
+  const snack = useSnackbar();
   return useMutation({
-    mutationFn: ({ episodeIds, watched }: MarkVars) =>
-      api('/watch-states', { body: { ops: watchOps(episodeIds, watched) } }),
+    mutationFn: async ({ episodeIds, watched }: MarkVars) => {
+      // POST /watch-states takes at most MAX_OPS ops; each op is idempotent,
+      // so a failed chunk can be retried without duplicating the others.
+      const ops = watchOps(episodeIds, watched);
+      for (let i = 0; i < ops.length; i += MAX_OPS) {
+        await api('/watch-states', { body: { ops: ops.slice(i, i + MAX_OPS) } });
+      }
+    },
     onMutate: async ({ showId, episodeIds, watched }: MarkVars) => {
       await Promise.all([
         qc.cancelQueries({ queryKey: keys.backlog }),
@@ -126,9 +148,11 @@ export function useMarkEpisodes() {
       }
       return { backlog, show };
     },
-    onError: (_error, { showId }, context) => {
+    onError: (error, { showId }, context) => {
       if (context?.backlog) qc.setQueryData(keys.backlog, context.backlog);
       if (context?.show) qc.setQueryData(keys.show(showId), context.show);
+      // Replaces the "Marcado … · Deshacer" snackbar, which no longer holds.
+      if (!isUnauthorized(error)) snack({ text: 'No se pudo guardar. Probá de nuevo.' });
     },
     onSettled: (_data, _error, { showId }) => invalidateTracking(qc, showId),
   });
@@ -166,13 +190,24 @@ export function useUntrack() {
   });
 }
 
+/**
+ * Forgets everything cached for the current User, so the next one never
+ * sees it, and asks /me again: a 401 there shows the sign-in screen.
+ */
+export function dropSession(qc: QueryClient) {
+  qc.removeQueries({ predicate: (q) => q.queryKey[0] !== keys.me[0] });
+  void qc.resetQueries({ queryKey: keys.me });
+}
+
+/** Forgets the previous User's data before anyone signs in. */
+export function forgetUserData(qc: QueryClient) {
+  qc.removeQueries({ predicate: (q) => q.queryKey[0] !== keys.me[0] });
+}
+
 export function useLogout() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => api('/auth/logout', { method: 'POST', body: {} }),
-    onSettled: () => {
-      qc.clear();
-      void qc.invalidateQueries({ queryKey: keys.me });
-    },
+    onSettled: () => dropSession(qc),
   });
 }

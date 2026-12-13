@@ -1,7 +1,7 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createBrowserRouter, NavLink, Outlet, RouterProvider } from 'react-router';
 import { isUnauthorized } from './api/client';
-import { useMe } from './api/hooks';
+import { dropSession, keys, useMe } from './api/hooks';
 import { SignIn } from './auth/SignIn';
 import { SnackbarProvider } from './components/Snackbar';
 import { LoadError, Loading } from './components/States';
@@ -36,6 +36,15 @@ function Layout() {
   );
 }
 
+function NotFound() {
+  return (
+    <div className="empty">
+      <span className="muted">No encontramos esa página.</span>
+      <NavLink to="/">Ir a Pendientes</NavLink>
+    </div>
+  );
+}
+
 /** Shows the sign-in screen until /api/me answers (spec FR-1). */
 function AuthGate() {
   const me = useMe();
@@ -56,17 +65,29 @@ export const routes = [
       { path: 'series', element: <MisSeries /> },
       { path: 'series/:id', element: <ShowDetail /> },
       { path: 'ajustes', element: <Ajustes /> },
-      { path: '*', element: <Pendientes /> },
+      { path: '*', element: <NotFound /> },
     ],
   },
 ];
 
+/** A 401 from any request means the session ended: back to sign-in (spec FR-1). */
 export function makeQueryClient() {
-  return new QueryClient({
+  const qc: QueryClient = new QueryClient({
+    queryCache: new QueryCache({
+      onError: (error, query) => {
+        if (isUnauthorized(error) && query.queryKey[0] !== keys.me[0]) dropSession(qc);
+      },
+    }),
+    mutationCache: new MutationCache({
+      onError: (error) => {
+        if (isUnauthorized(error)) dropSession(qc);
+      },
+    }),
     defaultOptions: {
       queries: { staleTime: 30_000, retry: (count, error) => !isUnauthorized(error) && count < 2 },
     },
   });
+  return qc;
 }
 
 const router = createBrowserRouter(routes);
