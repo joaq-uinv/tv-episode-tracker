@@ -211,7 +211,7 @@ After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a ste
 
 - React SPA, routes: `/` (Pendientes), `/proximos`, `/series` (with search, design §3.3), `/series/:id`, `/ajustes`.
 - TanStack Query for server state; optimistic updates on watch-state mutations with rollback on error.
-- `vite-plugin-pwa`: precache app shell; runtime cache `GET /api/me|backlog|upcoming|shows*` network-first (5 s timeout) for offline read-only (FR-26). Not stale-while-revalidate: a stale answer served online would undo optimistic marks on refetch. The cache holds the signed-in User's data despite the API's `Cache-Control: no-store`, so sign-out, any 401 and the sign-in screen delete it.
+- `vite-plugin-pwa`: precache app shell; runtime cache `GET /api/me|backlog|upcoming|shows*` network-first (5 s timeout) for offline read-only (FR-26). Not stale-while-revalidate: a stale answer served online would undo optimistic marks on refetch. The cache holds the signed-in User's data despite the API's `Cache-Control: no-store`, so a successful sign-out, any 401 and the sign-in screen delete it. A sign-out the server did not confirm (e.g. offline) keeps the session and the cache, and says sign-out needs a connection.
 - Phase 3: IndexedDB op queue flushed on `online` / app focus; Web Push subscription in Settings with iOS install guidance.
 - Theme follows `prefers-color-scheme`; design tokens in CSS variables. See [`design.md`](design.md).
 
