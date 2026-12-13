@@ -7,16 +7,36 @@ export interface Profile {
   displayName: string;
   timeZone: string;
   locale: string;
+  quietStart: string;
+  quietEnd: string;
+  digestEnabled: boolean;
 }
+
+/** What a User can change from Ajustes (spec FR-32, FR-35; architecture §6). */
+export type SettingsPatch = Partial<
+  Pick<Profile, 'displayName' | 'timeZone' | 'quietStart' | 'quietEnd' | 'digestEnabled'>
+>;
 
 export function usersRepository(db: Db) {
   return {
     async profile(userId: UserId): Promise<Profile | undefined> {
       const [row] = await db
-        .select({ displayName: users.displayName, timeZone: users.timeZone, locale: users.locale })
+        .select({
+          displayName: users.displayName,
+          timeZone: users.timeZone,
+          locale: users.locale,
+          quietStart: users.quietStart,
+          quietEnd: users.quietEnd,
+          digestEnabled: users.digestEnabled,
+        })
         .from(users)
         .where(eq(users.id, userId));
       return row;
+    },
+
+    /** Applies a settings patch to the User's own row only. */
+    async updateSettings(userId: UserId, patch: SettingsPatch): Promise<void> {
+      await db.update(users).set(patch).where(eq(users.id, userId));
     },
 
     async unusedRecoveryCodes(userId: UserId): Promise<number> {

@@ -487,6 +487,15 @@ h2 {
   text-align: center;
 }
 
+.offline {
+  margin: 0 0 16px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--warn);
+  font-size: 15px;
+}
+
 /* Próximos */
 .day {
   margin-bottom: 20px;

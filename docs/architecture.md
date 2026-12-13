@@ -138,7 +138,7 @@ The main defence against leaks between Users is structural:
 | `POST /auth/recovery` | Sign in with a recovery code (public, rate-limited) |
 | `POST /auth/logout` | End session |
 | `GET /auth/passkeys`, `DELETE /auth/passkeys/:id` | List / revoke own passkeys (any of them, the last one included: recovery codes still sign in) |
-| `GET /me`, `PATCH /me/settings` | Profile, time zone, quiet hours, digest, channels |
+| `GET /me`, `PATCH /me/settings` | Profile, time zone, quiet hours, digest (channels join in phase 3, with Web Push) |
 | `GET /catalog/search?q=` | Search TVmaze (proxied, cached 1 h in the Cache API, which is a no-op on `*.workers.dev`). Results are saved as Show rows without Episodes so they get local ids; every `:showId` below is that local id |
 | `GET /shows?status=` | Tracked Shows with Next Episode id, Aired and Unwatched counts |
 | `PUT /shows/:showId` | Track/update status `{ status }` (idempotent upsert; loads the Show's Episodes from the Catalog the first time it is tracked or viewed) |
@@ -197,7 +197,7 @@ After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a ste
 - only `airdate` (an `airstamp` with an empty `airtime` also counts as date-only) → `aired_at = airdate 23:59:59` in `network_time_zone` (or the web channel's country zone), precision `date`. With no zone at all, UTC.
 - neither → `aired_at = null`, precision `none`.
 
-**Quiet Hours** (`deliverAfter(now, user)`, pure): if `now` in the User's local window `[quiet_start, quiet_end)`, return today's/tomorrow's `quiet_end` in the User's zone, else `now`.
+**Quiet Hours** (`deliverAfter(now, user)`, pure): if `now` in the User's local window `[quiet_start, quiet_end)`, return today's/tomorrow's `quiet_end` in the User's zone, else `now`. Equal `quiet_start` and `quiet_end` is an empty window: no Quiet Hours.
 
 ## 9. Telegram bot
 
@@ -209,9 +209,9 @@ After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a ste
 
 ## 10. PWA
 
-- React SPA, routes: `/` (Pendientes), `/proximos`, `/series`, `/series/:id`, `/buscar`, `/ajustes`.
+- React SPA, routes: `/` (Pendientes), `/proximos`, `/series` (with search, design §3.3), `/series/:id`, `/ajustes`.
 - TanStack Query for server state; optimistic updates on watch-state mutations with rollback on error.
-- `vite-plugin-pwa`: precache app shell; runtime cache `GET /api/backlog|upcoming|shows*` with stale-while-revalidate for offline read-only.
+- `vite-plugin-pwa`: precache app shell; runtime cache `GET /api/me|backlog|upcoming|shows*` network-first (5 s timeout) for offline read-only (FR-26). Not stale-while-revalidate: a stale answer served online would undo optimistic marks on refetch. The cache holds the signed-in User's data despite the API's `Cache-Control: no-store`, so sign-out, any 401 and the sign-in screen delete it.
 - Phase 3: IndexedDB op queue flushed on `online` / app focus; Web Push subscription in Settings with iOS install guidance.
 - Theme follows `prefers-color-scheme`; design tokens in CSS variables. See [`design.md`](design.md).
 

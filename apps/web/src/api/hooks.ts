@@ -9,10 +9,12 @@ import {
 import { useEffect, useState } from 'react';
 import { useSnackbar } from '../components/Snackbar';
 import { api, isUnauthorized, newOpId } from './client';
+import { clearOfflineCache } from './offlineCache';
 import type {
   BacklogShow,
   Me,
   PasskeySummary,
+  SettingsPatch,
   SearchResult,
   ShowDetail,
   TrackedShowSummary,
@@ -160,7 +162,13 @@ export function useMarkEpisodes() {
       if (context?.backlog) qc.setQueryData(keys.backlog, context.backlog);
       if (context?.show) qc.setQueryData(keys.show(showId), context.show);
       // Replaces the "Marcado … · Deshacer" snackbar, which no longer holds.
-      if (!isUnauthorized(error)) snack({ text: 'No se pudo guardar. Probá de nuevo.' });
+      if (isUnauthorized(error)) return;
+      const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+      snack({
+        text: offline
+          ? 'Sin conexión: para marcar hace falta internet.'
+          : 'No se pudo guardar. Probá de nuevo.',
+      });
     },
     onSettled: (_data, _error, { showId }) => invalidateTracking(qc, showId),
   });
@@ -190,6 +198,15 @@ export function removeFromBacklog(
   });
 }
 
+/** PATCH /me/settings; the answer is the new profile (spec FR-32, FR-35). */
+export function useUpdateSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: SettingsPatch) => api<Me>('/me/settings', { method: 'PATCH', body: patch }),
+    onSuccess: (me) => qc.setQueryData(keys.me, me),
+  });
+}
+
 export function useTrack() {
   const qc = useQueryClient();
   return useMutation({
@@ -212,12 +229,14 @@ export function useUntrack() {
  * sees it, and asks /me again: a 401 there shows the sign-in screen.
  */
 export function dropSession(qc: QueryClient) {
+  clearOfflineCache();
   qc.removeQueries({ predicate: (q) => q.queryKey[0] !== keys.me[0] });
   void qc.resetQueries({ queryKey: keys.me });
 }
 
 /** Forgets the previous User's data before anyone signs in. */
 export function forgetUserData(qc: QueryClient) {
+  clearOfflineCache();
   qc.removeQueries({ predicate: (q) => q.queryKey[0] !== keys.me[0] });
 }
 

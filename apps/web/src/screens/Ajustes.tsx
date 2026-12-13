@@ -8,11 +8,12 @@ import { Sheet } from '../components/Sheet';
 import { useSnackbar } from '../components/Snackbar';
 import { LoadError, Loading } from '../components/States';
 import { dateLabel } from '../lib/format';
+import { NotificationSettings, TimeZoneField } from './SettingsForms';
 
 /**
- * Ajustes, first cut (design §3.5 "Cuenta"): name, time zone, passkeys
- * (add / revoke), recovery codes left, and sign out. Quiet Hours and the
- * Weekly Digest arrive with their settings endpoint.
+ * Ajustes (design §3.5): account (name, time zone, recovery codes left,
+ * passkeys), notifications (Quiet Hours, Weekly Digest) and sign out.
+ * Telegram, Trakt and data groups arrive with their phases.
  */
 export function Ajustes() {
   const me = useMe();
@@ -54,14 +55,28 @@ export function Ajustes() {
           Cuenta
         </h2>
         {me.data && (
-          <dl className="facts">
-            <dt>Nombre</dt>
-            <dd>{me.data.displayName}</dd>
-            <dt>Zona horaria</dt>
-            <dd>{me.data.timeZone}</dd>
-            <dt>Códigos de recuperación</dt>
-            <dd>{me.data.recoveryCodesLeft} sin usar</dd>
-          </dl>
+          <div className="stack">
+            <dl className="facts">
+              <dt>Nombre</dt>
+              <dd>{me.data.displayName}</dd>
+              <dt>Códigos de recuperación</dt>
+              <dd>{me.data.recoveryCodesLeft} sin usar</dd>
+            </dl>
+            <TimeZoneField me={me.data} />
+          </div>
+        )}
+      </section>
+
+      <section className="group" aria-labelledby="notificaciones">
+        <h2 id="notificaciones" className="section-title">
+          Notificaciones
+        </h2>
+        {me.data && (
+          <NotificationSettings
+            // Re-seed the form when the saved hours change.
+            key={`${me.data.quietStart}-${me.data.quietEnd}`}
+            me={me.data}
+          />
         )}
       </section>
 

@@ -2,7 +2,14 @@ import { eq } from 'drizzle-orm';
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { createDb } from '../src/db/client';
-import { passkeys, recoveryCodes, sessions, trackedShows, watchStates } from '../src/db/schema';
+import {
+  passkeys,
+  recoveryCodes,
+  sessions,
+  trackedShows,
+  users,
+  watchStates,
+} from '../src/db/schema';
 import { createRepositories } from '../src/repositories';
 import { createSession, SESSION_COOKIE } from '../src/security/sessions';
 import type { WatchChange } from '../src/repositories/watchStates';
@@ -30,6 +37,7 @@ async function snapshotB({ db, b }: TwoUsers) {
     passkeys: await db.select().from(passkeys).where(eq(passkeys.userId, b)),
     recoveryCodes: await db.select().from(recoveryCodes).where(eq(recoveryCodes.userId, b)),
     sessions: await db.select().from(sessions).where(eq(sessions.userId, b)),
+    user: await db.select().from(users).where(eq(users.id, b)),
   };
 }
 
@@ -139,6 +147,14 @@ const cases: IsolationCase[] = [
     },
   },
   {
+    covers: 'users.updateSettings',
+    name: 'changes only A’s own settings',
+    async run({ repos, a }) {
+      await repos.users.updateSettings(a, { quietStart: '21:00', digestEnabled: false });
+      expect(await repos.users.profile(a)).toMatchObject({ quietStart: '21:00' });
+    },
+  },
+  {
     covers: 'users.unusedRecoveryCodes',
     name: 'does not count B’s recovery codes',
     async run({ repos, a }) {
@@ -210,6 +226,23 @@ const httpCases: { name: string; run: (ctx: TwoUsers, cookie: string) => Promise
     async run(_ctx, cookie) {
       const res = await client().call('/me', { cookie });
       expect(await res.json()).toMatchObject({ displayName: 'A', recoveryCodesLeft: 0 });
+    },
+  },
+  {
+    name: 'PATCH /me/settings changes A only, even with a smuggled userId',
+    async run({ b }, cookie) {
+      const res = await client().call('/me/settings', {
+        cookie,
+        method: 'PATCH',
+        body: { userId: b, digestEnabled: false },
+      });
+      expect(res.status).toBe(400);
+      const ok = await client().call('/me/settings', {
+        cookie,
+        method: 'PATCH',
+        body: { timeZone: 'UTC' },
+      });
+      expect(await ok.json()).toMatchObject({ displayName: 'A', timeZone: 'UTC' });
     },
   },
   {
