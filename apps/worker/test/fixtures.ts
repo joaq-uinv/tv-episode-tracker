@@ -3,6 +3,7 @@ import { createDb, type Db } from '../src/db/client';
 import { episodes, passkeys, recoveryCodes, shows, users } from '../src/db/schema';
 import { createRepositories, type Repositories, type UserId } from '../src/repositories';
 import { mintUserId } from '../src/security/mintUserId';
+import { createSession, SESSION_COOKIE } from '../src/security/sessions';
 
 let tvmazeCounter = 0;
 function nextTvmazeId(): number {
@@ -41,7 +42,7 @@ export async function seedTwoUsers(): Promise<TwoUsers> {
   ]);
   const [show] = await db
     .insert(shows)
-    .values({ tvmazeId: tvmazeBase, name: 'El Faro' })
+    .values({ tvmazeId: tvmazeBase, name: 'El Faro', refreshedAt: 1 })
     .returning({ id: shows.id });
   const showId = show!.id;
   const eps = await db
@@ -86,4 +87,13 @@ export async function seedTwoUsers(): Promise<TwoUsers> {
   );
   await db.insert(recoveryCodes).values({ userId: b, codeHash: `hash-${b}` });
   return { db, repos, a, b, showId, episodeIds, bPasskeyIds };
+}
+
+/** A fresh User with a session cookie, for HTTP tests. */
+export async function signedInUser(name = 'U'): Promise<{ userId: UserId; cookie: string }> {
+  const db = createDb(env.DB);
+  const userId = mintUserId(`user-${crypto.randomUUID()}`);
+  await db.insert(users).values({ id: userId, displayName: name });
+  const token = await createSession(db, userId, undefined, Date.now());
+  return { userId, cookie: `${SESSION_COOKIE}=${token}` };
 }

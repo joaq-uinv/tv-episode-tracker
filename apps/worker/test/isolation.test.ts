@@ -145,6 +145,44 @@ const cases: IsolationCase[] = [
       expect(await repos.users.unusedRecoveryCodes(a)).toBe(0);
     },
   },
+  {
+    covers: 'trackedShows.overview',
+    name: 'does not list B’s Tracked Shows',
+    async run({ repos, a }) {
+      expect(await repos.trackedShows.overview(a, undefined, 1e15)).toEqual([]);
+    },
+  },
+  {
+    covers: 'trackedShows.backlogEpisodes',
+    name: 'does not return B’s Backlog',
+    async run({ repos, a }) {
+      expect(await repos.trackedShows.backlogEpisodes(a, 1e15, { limit: 50 })).toEqual([]);
+    },
+  },
+  {
+    covers: 'trackedShows.upcomingEpisodes',
+    name: 'does not return B’s Upcoming',
+    async run({ repos, a }) {
+      expect(await repos.trackedShows.upcomingEpisodes(a, 0, 1e15)).toEqual([]);
+    },
+  },
+  {
+    covers: 'watchStates.applyOps',
+    name: 'refuses ops on B’s Show and never writes B’s rows',
+    async run({ repos, a, showId, episodeIds }) {
+      const ops = [
+        { opId: 'x1', episodeId: episodeIds[0], watched: false, changedAt: 99_000 },
+        { opId: 'x2', episodeId: episodeIds[1], watched: true, changedAt: 99_000 },
+      ];
+      expect(
+        (await repos.watchStates.applyOps(a, ops, 'app', 99_000)).map((r) => r.result),
+      ).toEqual(['not_tracked', 'not_tracked']);
+      // Even when A tracks the same Show, only A's rows change.
+      await repos.trackedShows.upsert(a, showId, 'watching', 99_000);
+      await repos.watchStates.applyOps(a, ops, 'app', 99_000);
+      expect(await repos.watchStates.get(a, episodeIds[0])).toMatchObject({ watched: false });
+    },
+  },
 ];
 
 /** Authenticated endpoints, called as A against B's entities. */
@@ -172,6 +210,113 @@ const httpCases: { name: string; run: (ctx: TwoUsers, cookie: string) => Promise
     async run(_ctx, cookie) {
       const res = await client().call('/me', { cookie });
       expect(await res.json()).toMatchObject({ displayName: 'A', recoveryCodesLeft: 0 });
+    },
+  },
+  {
+    name: 'GET /shows lists none of B’s Tracked Shows',
+    async run(_ctx, cookie) {
+      expect(await (await client().call('/shows', { cookie })).json()).toEqual({ shows: [] });
+    },
+  },
+  {
+    name: 'GET /shows/:id shows A’s view of B’s Show (not tracked, nothing Watched)',
+    async run({ showId }, cookie) {
+      const body = await (
+        await client().call(`/shows/${showId}`, { cookie })
+      ).json<{
+        tracked: unknown;
+        seasons: { episodes: { watched: boolean }[] }[];
+      }>();
+      expect(body.tracked).toBeNull();
+      expect(body.seasons.flatMap((s) => s.episodes).some((e) => e.watched)).toBe(false);
+    },
+  },
+  {
+    name: 'PUT /shows/:id tracks it for A only',
+    async run({ showId }, cookie) {
+      const res = await client().call(`/shows/${showId}`, {
+        method: 'PUT',
+        body: { status: 'dropped' },
+        cookie,
+      });
+      expect(res.status).toBe(200);
+    },
+  },
+  {
+    name: 'DELETE /shows/:id leaves B’s Tracked Show and Watch States alone',
+    async run({ showId }, cookie) {
+      const res = await client().call(`/shows/${showId}`, { method: 'DELETE', cookie });
+      expect(res.status).toBe(204);
+    },
+  },
+  {
+    name: 'when A tracks the same Show, A’s views ignore B’s Watch States',
+    async run({ showId, episodeIds }, cookie) {
+      const c = client();
+      c.cookie = cookie;
+      await c.call(`/shows/${showId}`, { method: 'PUT', body: { status: 'watching' } });
+      // B has Episode 1 Watched; for A it is still the Next Episode.
+      const list = await (
+        await c.call('/shows')
+      ).json<{
+        shows: { nextEpisodeId: number; unwatched: number }[];
+      }>();
+      expect(list.shows).toEqual([
+        expect.objectContaining({ nextEpisodeId: episodeIds[0], unwatched: 2 }),
+      ]);
+      const backlog = await (
+        await c.call('/backlog')
+      ).json<{
+        shows: { episodes: { id: number }[] }[];
+      }>();
+      expect(backlog.shows[0]!.episodes.map((e) => e.id)).toEqual(episodeIds);
+      const page = await (
+        await c.call(`/backlog?showId=${showId}`)
+      ).json<{
+        episodes: { id: number }[];
+      }>();
+      expect(page.episodes.map((e) => e.id)).toEqual(episodeIds);
+      const detail = await (
+        await c.call(`/shows/${showId}`)
+      ).json<{
+        seasons: { episodes: { watched: boolean }[] }[];
+      }>();
+      expect(detail.seasons.flatMap((s) => s.episodes).map((e) => e.watched)).toEqual([
+        false,
+        false,
+      ]);
+      // A marks and unmarks; B's rows are checked by the snapshot.
+      await c.call('/watch-states', {
+        body: {
+          ops: [
+            { opId: 'a1', episodeId: episodeIds[0], watched: false, changedAt: 99_000 },
+            { opId: 'a2', episodeId: episodeIds[1], watched: true, changedAt: 99_000 },
+          ],
+        },
+      });
+      await c.call(`/shows/${showId}`, { method: 'DELETE' });
+    },
+  },
+  {
+    name: 'GET /backlog and /upcoming are empty for A',
+    async run(_ctx, cookie) {
+      expect(await (await client().call('/backlog', { cookie })).json()).toEqual({ shows: [] });
+      expect(await (await client().call('/upcoming', { cookie })).json()).toEqual({ episodes: [] });
+    },
+  },
+  {
+    name: 'POST /watch-states refuses B’s Episodes and ignores a smuggled userId',
+    async run({ b, episodeIds }, cookie) {
+      const res = await client().call('/watch-states', {
+        cookie,
+        body: {
+          userId: b,
+          ops: [
+            { opId: 'o1', episodeId: episodeIds[0], watched: false, changedAt: 99_000, userId: b },
+          ],
+        },
+      });
+      expect(await res.json()).toEqual({ results: [{ opId: 'o1', result: 'not_tracked' }] });
     },
   },
 ];

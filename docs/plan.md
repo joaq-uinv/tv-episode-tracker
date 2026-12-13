@@ -34,11 +34,11 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [ ] Owner: before the first sign-in on each environment, `wrangler secret put BOOTSTRAP_TOKEN --env <env>` with a random value of at least 32 characters (e.g. `openssl rand -base64 32`); it is refused once the Owner exists, and the Owner deletes it after the first sign-in (`wrangler secret delete BOOTSTRAP_TOKEN --env <env>`). Once a custom domain exists, set `APP_ORIGIN` to it (architecture §5.7).
 
 ### 1b. Catalog & tracking
-- [ ] `CatalogProvider` + TVmaze implementation (search, show with episodes, updates) with fixtures.
-- [ ] Domain: `airedAt`, `nextEpisode`, `backlog`, `releaseBatches` (unit tests first).
-- [ ] Endpoints: search, track/untrack/status, show detail, backlog, upcoming.
-- [ ] `POST /watch-states` with opId dedupe + LWW; "previous N" prompt support; season / up-to-here.
-- [ ] Isolation tests for all of the above.
+- [x] `CatalogProvider` + TVmaze implementation (search, show with episodes, updates) with fixtures (built in TVmaze's documented shape; re-check against live payloads once staging can reach TVmaze).
+- [x] Domain: `airedAt`, `nextEpisode`, `backlog`, `releaseBatches`, `upcoming` (unit tests first); the SQL queries behind Next Episode, Backlog and Upcoming are tested to agree with them.
+- [x] Endpoints: search, track/untrack/status, show detail, backlog, upcoming.
+- [x] `POST /watch-states` with opId dedupe + LWW; "previous N" prompt support (`previousUnwatched`), season / up-to-here (`seasonEpisodes`, `upToHere`) in `packages/shared`.
+- [x] Isolation tests for all of the above.
 
 ### 1c. PWA screens
 - [ ] App shell, tab bar, theming tokens (light/dark), sign-in screen.

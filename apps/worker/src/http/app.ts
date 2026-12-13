@@ -2,7 +2,10 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { z } from 'zod';
 import { createDb, type Db } from '../db/client';
 import type { Env } from '../env';
+import type { CatalogProvider } from '../providers/catalog';
+import { tvmazeProvider } from '../providers/tvmaze';
 import { createRepositories, type Repositories, type UserId } from '../repositories';
+import { trackingService, type TrackingService } from '../services/tracking';
 import { clearSessionCookie, resolveSession } from '../security/sessions';
 
 export interface AppEnv {
@@ -10,6 +13,8 @@ export interface AppEnv {
   Variables: {
     db: Db;
     repos: Repositories;
+    catalog: CatalogProvider;
+    tracking: TrackingService;
     /** Set only by `requireUser`, from a verified session. */
     userId: UserId;
   };
@@ -17,11 +22,15 @@ export interface AppEnv {
 
 export const createApp = () => new Hono<AppEnv>();
 
-/** Opens the database for the request. */
+/** Opens the database and wires the services for the request. */
 export const withDb: MiddlewareHandler<AppEnv> = async (c, next) => {
   const db = createDb(c.env.DB);
   c.set('db', db);
-  c.set('repos', createRepositories(db));
+  const repos = createRepositories(db);
+  const catalog = tvmazeProvider();
+  c.set('repos', repos);
+  c.set('catalog', catalog);
+  c.set('tracking', trackingService(db, repos, catalog));
   await next();
 };
 

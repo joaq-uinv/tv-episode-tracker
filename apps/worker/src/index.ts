@@ -2,6 +2,8 @@ import type { Env } from './env';
 import { createApp, withDb } from './http/app';
 import { auth } from './http/auth';
 import { me } from './http/me';
+import { tracking } from './http/tracking';
+import { CatalogUnavailableError } from './providers/catalog';
 import { apiSecurityHeaders, sameOrigin } from './security/webHardening';
 
 /** Public routes that authenticate without a browser Origin (none yet; Telegram in 1d). */
@@ -16,8 +18,18 @@ app.use('*', withDb);
 app.get('/health', (c) => c.json({ status: 'ok' }));
 app.route('/auth', auth);
 app.route('/me', me);
+app.route('/', tracking);
 
 app.notFound((c) => c.json({ error: 'not_found' }, 404));
+
+app.onError((error, c) => {
+  if (error instanceof CatalogUnavailableError) {
+    c.header('Retry-After', String(error.retryAfterSeconds));
+    return c.json({ error: 'catalog_unavailable' }, 503);
+  }
+  console.error(error);
+  return c.json({ error: 'internal' }, 500);
+});
 
 export default {
   fetch: app.fetch,
