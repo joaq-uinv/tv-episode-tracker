@@ -16,11 +16,12 @@ export const isUnauthorized = (error: unknown) => error instanceof ApiError && e
 
 export async function api<T>(
   path: string,
-  init: { method?: string; body?: unknown } = {},
+  init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
     credentials: 'same-origin',
+    ...(init.signal ? { signal: init.signal } : {}),
     headers: init.body === undefined ? {} : { 'Content-Type': 'application/json' },
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
   });

@@ -113,6 +113,19 @@ describe('groupUpcoming', () => {
     ]);
   });
 
+  it('lists timed rows before date-only ones within a day', () => {
+    const days = groupUpcoming(
+      [
+        ep(4, 1, 1, Date.parse('2026-12-11T14:59:59Z'), 'date'), // 11/12 in Tokyo
+        ep(5, 1, 1, Date.parse('2026-12-12T01:00:00Z')), // Fri 22:00 local
+      ],
+      NOW,
+      BA,
+    );
+    expect(days).toHaveLength(1);
+    expect(days[0]!.rows.map((r) => r.showId)).toEqual([5, 4]);
+  });
+
   it('groups by local day and collapses a Release Batch into one row', () => {
     const tonight = Date.parse('2026-12-11T01:00:00Z'); // Thu 22:00 local
     const drop = Date.parse('2026-12-12T08:00:00Z'); // Sat 05:00 local

@@ -3,6 +3,7 @@ import { createBrowserRouter, NavLink, Outlet, RouterProvider } from 'react-rout
 import { isUnauthorized } from './api/client';
 import { dropSession, keys, useMe } from './api/hooks';
 import { SignIn } from './auth/SignIn';
+import { OfflineBanner } from './components/OfflineBanner';
 import { SnackbarProvider } from './components/Snackbar';
 import { LoadError, Loading } from './components/States';
 import { Ajustes } from './screens/Ajustes';
@@ -23,6 +24,7 @@ function Layout() {
   return (
     <div className="app">
       <main className="screen">
+        <OfflineBanner />
         <Outlet />
       </main>
       <nav className="tabbar" aria-label="Secciones">
@@ -84,7 +86,15 @@ export function makeQueryClient() {
       },
     }),
     defaultOptions: {
-      queries: { staleTime: 30_000, retry: (count, error) => !isUnauthorized(error) && count < 2 },
+      queries: {
+        staleTime: 30_000,
+        retry: (count, error) => !isUnauthorized(error) && count < 2,
+        // Offline, still ask once: the service worker answers from its cache (FR-26).
+        networkMode: 'offlineFirst',
+      },
+      // Writes are never queued offline (FR-26: marking needs a connection;
+      // the queue is FR-27, phase 3): they fail at once and roll back.
+      mutations: { networkMode: 'always' },
     },
   });
   return qc;

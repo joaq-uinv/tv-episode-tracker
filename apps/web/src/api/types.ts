@@ -17,8 +17,15 @@ export interface Me {
   displayName: string;
   timeZone: string;
   locale: string;
+  quietStart: string;
+  quietEnd: string;
+  digestEnabled: boolean;
   recoveryCodesLeft: number;
 }
+
+export type SettingsPatch = Partial<
+  Pick<Me, 'displayName' | 'timeZone' | 'quietStart' | 'quietEnd' | 'digestEnabled'>
+>;
 
 export interface BacklogShow {
   showId: number;

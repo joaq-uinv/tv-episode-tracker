@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { forgetUserData, keys } from '../api/hooks';
+import { clearOfflineCache } from '../api/offlineCache';
 import {
   authErrorMessage,
   registerPasskey,
@@ -23,10 +24,13 @@ export function SignIn() {
   const [codes, setCodes] = useState<string[] | null>(null);
 
   // Nothing cached for a previous User may be shown to the next one.
-  useEffect(() => forgetUserData(qc), [qc]);
+  useEffect(() => void forgetUserData(qc), [qc]);
   const done = () => {
-    forgetUserData(qc);
-    void qc.invalidateQueries({ queryKey: keys.me });
+    void forgetUserData(qc)
+      .then(() => qc.invalidateQueries({ queryKey: keys.me }))
+      // Once more, in case a previous User's late answer reached the
+      // service worker cache after the first delete.
+      .then(clearOfflineCache);
   };
 
   async function run(action: () => Promise<void>) {

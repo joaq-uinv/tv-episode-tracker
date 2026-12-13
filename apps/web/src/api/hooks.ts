@@ -9,10 +9,12 @@ import {
 import { useEffect, useState } from 'react';
 import { useSnackbar } from '../components/Snackbar';
 import { api, isUnauthorized, newOpId } from './client';
+import { clearOfflineCache } from './offlineCache';
 import type {
   BacklogShow,
   Me,
   PasskeySummary,
+  SettingsPatch,
   SearchResult,
   ShowDetail,
   TrackedShowSummary,
@@ -29,13 +31,14 @@ export const keys = {
   search: (q: string) => ['search', q] as const,
   passkeys: ['passkeys'] as const,
   mark: ['mark'] as const,
+  settings: ['settings'] as const,
 };
 
 /** The signed-in User; a 401 means "show the sign-in screen". */
 export function useMe() {
   return useQuery({
     queryKey: keys.me,
-    queryFn: () => api<Me>('/me'),
+    queryFn: ({ signal }) => api<Me>('/me', { signal }),
     retry: (count, error) => !isUnauthorized(error) && count < 2,
     staleTime: 5 * 60_000,
     // The passkey prompt moves focus away and back; a refetch then could
@@ -47,25 +50,28 @@ export function useMe() {
 export const useBacklog = () =>
   useQuery({
     queryKey: keys.backlog,
-    queryFn: async () => (await api<{ shows: BacklogShow[] }>('/backlog')).shows,
+    queryFn: async ({ signal }) =>
+      (await api<{ shows: BacklogShow[] }>('/backlog', { signal })).shows,
   });
 
 export const useUpcoming = () =>
   useQuery({
     queryKey: keys.upcoming,
-    queryFn: async () => (await api<{ episodes: UpcomingEpisode[] }>('/upcoming?days=14')).episodes,
+    queryFn: async ({ signal }) =>
+      (await api<{ episodes: UpcomingEpisode[] }>('/upcoming?days=14', { signal })).episodes,
   });
 
 export const useTrackedShows = () =>
   useQuery({
     queryKey: keys.shows,
-    queryFn: async () => (await api<{ shows: TrackedShowSummary[] }>('/shows')).shows,
+    queryFn: async ({ signal }) =>
+      (await api<{ shows: TrackedShowSummary[] }>('/shows', { signal })).shows,
   });
 
 export const useShow = (id: number, enabled = true) =>
   useQuery({
     queryKey: keys.show(id),
-    queryFn: () => api<ShowDetail>(`/shows/${id}`),
+    queryFn: ({ signal }) => api<ShowDetail>(`/shows/${id}`, { signal }),
     enabled: enabled && Number.isInteger(id) && id > 0,
   });
 
@@ -92,7 +98,8 @@ export function useDebounced<T>(value: T, ms = 300): T {
 export const usePasskeys = () =>
   useQuery({
     queryKey: keys.passkeys,
-    queryFn: async () => (await api<{ passkeys: PasskeySummary[] }>('/auth/passkeys')).passkeys,
+    queryFn: async ({ signal }) =>
+      (await api<{ passkeys: PasskeySummary[] }>('/auth/passkeys', { signal })).passkeys,
   });
 
 /** Everything that depends on Watch States or Tracked Shows. */
@@ -160,7 +167,13 @@ export function useMarkEpisodes() {
       if (context?.backlog) qc.setQueryData(keys.backlog, context.backlog);
       if (context?.show) qc.setQueryData(keys.show(showId), context.show);
       // Replaces the "Marcado … · Deshacer" snackbar, which no longer holds.
-      if (!isUnauthorized(error)) snack({ text: 'No se pudo guardar. Probá de nuevo.' });
+      if (isUnauthorized(error)) return;
+      const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+      snack({
+        text: offline
+          ? 'Sin conexión: para marcar hace falta internet.'
+          : 'No se pudo guardar. Probá de nuevo.',
+      });
     },
     onSettled: (_data, _error, { showId }) => invalidateTracking(qc, showId),
   });
@@ -190,6 +203,26 @@ export function removeFromBacklog(
   });
 }
 
+/** PATCH /me/settings; the answer is the new profile (spec FR-32, FR-35). */
+export function useUpdateSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationKey: keys.settings,
+    mutationFn: (patch: SettingsPatch) => api<Me>('/me/settings', { method: 'PATCH', body: patch }),
+    // Answers can arrive out of order: only the last one in flight is
+    // trusted, and /me is read again once none is left. (isMutating counts
+    // this mutation too: it is still pending while these callbacks run.)
+    onSuccess: (me) => {
+      if (qc.isMutating({ mutationKey: keys.settings }) === 1) qc.setQueryData(keys.me, me);
+    },
+    onSettled: () => {
+      if (qc.isMutating({ mutationKey: keys.settings }) === 1) {
+        void qc.invalidateQueries({ queryKey: keys.me });
+      }
+    },
+  });
+}
+
 export function useTrack() {
   const qc = useQueryClient();
   return useMutation({
@@ -212,19 +245,39 @@ export function useUntrack() {
  * sees it, and asks /me again: a 401 there shows the sign-in screen.
  */
 export function dropSession(qc: QueryClient) {
+  void forgetUserData(qc).then(() => qc.resetQueries({ queryKey: keys.me }));
+  // Removed at once, so nothing of this User renders while the cache clears.
   qc.removeQueries({ predicate: (q) => q.queryKey[0] !== keys.me[0] });
-  void qc.resetQueries({ queryKey: keys.me });
 }
 
-/** Forgets the previous User's data before anyone signs in. */
-export function forgetUserData(qc: QueryClient) {
-  qc.removeQueries({ predicate: (q) => q.queryKey[0] !== keys.me[0] });
+/**
+ * Forgets the previous User's data before anyone signs in: aborts their
+ * requests in flight (so the service worker stores no late answer), drops
+ * the in-memory cache, then deletes the offline copy.
+ */
+export async function forgetUserData(qc: QueryClient): Promise<void> {
+  const notMe = {
+    predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey[0] !== keys.me[0],
+  };
+  await qc.cancelQueries(notMe);
+  qc.removeQueries(notMe);
+  await clearOfflineCache();
 }
 
 export function useLogout() {
   const qc = useQueryClient();
+  const snack = useSnackbar();
   return useMutation({
     mutationFn: () => api('/auth/logout', { method: 'POST', body: {} }),
-    onSettled: () => dropSession(qc),
+    // Only a revoked session signs out: if the server did not answer, the
+    // cookie still works, so looking signed out would mislead the next
+    // person at this device. (A 401 means already signed out: the
+    // MutationCache handler drops the session.)
+    onSuccess: () => dropSession(qc),
+    onError: (error) => {
+      if (!isUnauthorized(error)) {
+        snack({ text: 'No se pudo cerrar la sesión. Necesitás conexión; probá de nuevo.' });
+      }
+    },
   });
 }
