@@ -114,22 +114,23 @@ export function trackedShowsRepository(db: Db) {
 
     /**
      * Aired, Unwatched, non-Special Episodes of the User's Watching shows
-     * (the Backlog), in air order per Show, from `offset` and at most `limit`
-     * per Show. Each row also carries its Show's full pending count and
+     * (the Backlog), in air order per Show, at most `limit` per Show; with
+     * `after` (an Episode id), only those after it in air order, so paging
+     * survives Episodes being marked between pages. Each row also carries its Show's full pending count and
      * most recent pending air time, so a page of rows still orders the
      * Shows correctly (spec FR-24). `showId` narrows it to one Show.
      */
     async backlogEpisodes(
       userId: UserId,
       now: number,
-      page: { limit: number; offset?: number; showId?: number },
+      page: { limit: number; after?: number; showId?: number },
     ): Promise<(EpisodeWithShow & { pendingInShow: number; latestAiredAt: number })[]> {
-      const offset = page.offset ?? 0;
       return db.all(sql`
         select * from (
+        select *, row_number() over (partition by "showId"
+          order by "airedAt", "season", "number", "id") as "rank"
+        from (
           select ${episodeWithShow},
-            row_number() over (partition by e.show_id
-              order by e.aired_at, e.season, e.number, e.id) as "rank",
             count(*) over (partition by e.show_id) as "pendingInShow",
             max(e.aired_at) over (partition by e.show_id) as "latestAiredAt"
           from tracked_shows ts
@@ -140,8 +141,14 @@ export function trackedShowsRepository(db: Db) {
             and e.is_special = 0 and e.aired_at <= ${now}
             and not exists (select 1 from watch_states w
               where w.user_id = ts.user_id and w.episode_id = e.id and w.watched = 1)
-        ) where "rank" > ${offset} and "rank" <= ${offset + page.limit}
-        order by "rank"`);
+        ) where ${
+          page.after === undefined
+            ? sql`true`
+            : sql`("airedAt", "season", "number", "id") > (select aired_at, season, number, id
+                from episodes where id = ${page.after})`
+        }
+        ) where "rank" <= ${page.limit}
+        order by "showId", "rank"`);
     },
 
     /** Non-Special Episodes of Watching shows airing in (from, until]. */

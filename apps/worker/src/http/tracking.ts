@@ -70,18 +70,12 @@ tracking.get('/backlog', requireUser, async (c) => {
   if (showIdParam === undefined) {
     return c.json({ shows: await c.var.tracking.backlog(c.var.userId, Date.now()) });
   }
-  // One Show's Backlog beyond the first page: ?showId=…&offset=…
+  // One Show's Backlog beyond the first page: ?showId=…&after=<last Episode id seen>
   const showId = id.safeParse(showIdParam);
-  const offset = z.coerce
-    .number()
-    .int()
-    .min(0)
-    .max(1_000_000)
-    .default(0)
-    .safeParse(c.req.query('offset'));
-  if (!showId.success || !offset.success) return c.json({ error: 'bad_request' }, 400);
+  const after = id.optional().safeParse(c.req.query('after'));
+  if (!showId.success || !after.success) return c.json({ error: 'bad_request' }, 400);
   return c.json(
-    await c.var.tracking.backlogPage(c.var.userId, showId.data, offset.data, Date.now()),
+    await c.var.tracking.backlogPage(c.var.userId, showId.data, after.data, Date.now()),
   );
 });
 

@@ -176,17 +176,21 @@ export function trackingService(db: Db, repos: Repositories, catalog: CatalogPro
         .sort((a, b) => b.latestAiredAt - a.latestAiredAt || a.showId - b.showId);
     },
 
-    /** More of one Show's Backlog, in air order (FR-24 "all"). */
-    async backlogPage(userId: UserId, showId: number, offset: number, now: number) {
+    /**
+     * More of one Show's Backlog, in air order (FR-24 "all"): the Episodes
+     * after `after` (the last Episode id the client has), so Episodes marked
+     * between pages do not shift the next page. `pending` counts the
+     * Show's whole Backlog; it is null on an empty page.
+     */
+    async backlogPage(userId: UserId, showId: number, after: number | undefined, now: number) {
       const rows = await repos.trackedShows.backlogEpisodes(userId, now, {
         showId,
-        offset,
         limit: BACKLOG_PAGE_MAX,
+        ...(after === undefined ? {} : { after }),
       });
       return {
         showId,
-        offset,
-        pending: rows[0]?.pendingInShow ?? 0,
+        pending: rows[0]?.pendingInShow ?? null,
         episodes: rows.map(episodeDto),
       };
     },

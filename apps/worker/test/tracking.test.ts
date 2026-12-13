@@ -231,15 +231,22 @@ describe('Backlog and Upcoming', () => {
     expect(res.shows[0]).toMatchObject({ pending: 120 });
     expect(res.shows[0]!.episodes).toHaveLength(50);
 
+    const firstPage = res.shows[0]!.episodes as { id: number }[];
+    // Mark 10 of the first page Watched before asking for the next page:
+    // the next page still starts right after the last Episode seen.
+    await c.call('/watch-states', {
+      body: { ops: firstPage.slice(0, 10).map((e) => op(e.id, true)) },
+    });
     const page = await (
-      await c.call(`/backlog?showId=${daily}&offset=50`)
-    ).json<{
-      pending: number;
-      episodes: { number: number; season: number }[];
-    }>();
-    expect(page.pending).toBe(120);
+      await c.call(`/backlog?showId=${daily}&after=${firstPage.at(-1)!.id}`)
+    ).json<{ pending: number; episodes: { number: number; season: number }[] }>();
+    expect(page.pending).toBe(110);
     expect(page.episodes).toHaveLength(70);
     expect(page.episodes[0]).toMatchObject({ season: 1, number: 51 });
+    const past = await (
+      await c.call(`/backlog?showId=${daily}&after=${longId * 1000 + 119}`)
+    ).json<{ pending: number | null; episodes: unknown[] }>();
+    expect(past).toMatchObject({ pending: null, episodes: [] });
     expect((await c.call('/backlog?showId=abc')).status).toBe(400);
   });
 

@@ -84,6 +84,24 @@ describe('SQL views agree with the domain rules', () => {
     const sqlBacklog = await repos.trackedShows.backlogEpisodes(user, now, { limit: 1000 });
     const expected = backlog(tracked, watched, now).flatMap((g) => g.episodes.map((e) => e.id));
     expect(sqlBacklog.map((r) => r.id).sort()).toEqual([...expected].sort());
+    for (const g of backlog(tracked, watched, now)) {
+      const rows = sqlBacklog.filter((r) => r.showId === g.showId);
+      expect(rows.map((r) => r.id)).toEqual(g.episodes.map((e) => e.id));
+      for (const r of rows) {
+        expect(r.latestAiredAt).toBe(g.latestAiredAt);
+        expect(r.pendingInShow).toBe(g.episodes.length);
+      }
+    }
+    // A page limit keeps each Show's count and latest time over all of it.
+    const firstOnly = await repos.trackedShows.backlogEpisodes(user, now, { limit: 1 });
+    for (const g of backlog(tracked, watched, now)) {
+      const [row] = firstOnly.filter((r) => r.showId === g.showId);
+      expect(row).toMatchObject({
+        id: g.episodes[0]!.id,
+        latestAiredAt: g.latestAiredAt,
+        pendingInShow: g.episodes.length,
+      });
+    }
 
     const sqlUpcoming = await repos.trackedShows.upcomingEpisodes(user, now, now + 14 * 86_400_000);
     expect(sqlUpcoming.map((r) => r.id)).toEqual(upcoming(tracked, now, 14).map((e) => e.id));
