@@ -64,4 +64,19 @@ describe('airedAt', () => {
       Date.parse('2026-12-09T23:59:59Z'),
     );
   });
+
+  it('resolves a repeated hour to its later occurrence (end of day is never early)', () => {
+    // Santiago leaves DST at 24:00 on 4 April 2026: 23:00–23:59 happens twice,
+    // first at UTC-3, then at UTC-4.
+    expect(zonedTimeToUtc(2026, 4, 4, 23, 59, 59, 'America/Santiago')).toBe(
+      Date.parse('2026-04-05T03:59:59Z'),
+    );
+  });
+
+  it('resolves a skipped wall time to just after the jump', () => {
+    // New York skips 02:00–03:00 on 8 March 2026; 02:30 does not exist.
+    expect(zonedTimeToUtc(2026, 3, 8, 2, 30, 0, 'America/New_York')).toBe(
+      Date.parse('2026-03-08T07:30:00Z'),
+    );
+  });
 });

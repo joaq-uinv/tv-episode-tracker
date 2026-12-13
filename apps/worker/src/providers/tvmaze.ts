@@ -13,6 +13,7 @@ import {
  * within the 10 ms CPU budget (architecture §11).
  */
 const BASE = 'https://api.tvmaze.com';
+export const MAX_SEARCH_RESULTS = 20;
 const USER_AGENT = 'tv-episode-tracker (personal, non-commercial)';
 
 type Json = Record<string, unknown>;
@@ -121,7 +122,8 @@ export function tvmazeProvider(
     async search(query) {
       const body = await get(`/search/shows?q=${encodeURIComponent(query)}`);
       if (!Array.isArray(body)) return [];
-      return body.flatMap((hit) => {
+      // TVmaze returns about 10 hits; the cap bounds what search stores.
+      return body.slice(0, MAX_SEARCH_RESULTS).flatMap((hit) => {
         const show = obj(obj(hit)?.show);
         const s = show && summary(show);
         return s ? [s] : [];
@@ -136,7 +138,10 @@ export function tvmazeProvider(
       if (!isObj(show)) return undefined;
       const parsed = fullShow(show);
       if (!parsed) throw new CatalogUnavailableError('TVmaze show payload without id or name');
-      return { show: parsed, episodes: Array.isArray(eps) ? episodes(eps) : [] };
+      // A known Show without an Episode list is a bad answer, not an empty
+      // Show: storing it would mark the Show loaded with no Episodes.
+      if (!Array.isArray(eps)) throw new CatalogUnavailableError('TVmaze episode list missing');
+      return { show: parsed, episodes: episodes(eps) };
     },
 
     async updatedShows(since) {

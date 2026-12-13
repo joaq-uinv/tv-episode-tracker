@@ -113,6 +113,15 @@ describe('tracking a Show', () => {
     expect(d.specials).toHaveLength(1);
   });
 
+  it('does not mark a Show loaded when TVmaze sends no Episode list', async () => {
+    const { c, showId, tvId } = await setup('Sin Lista');
+    fake.shows.get(tvId)!.episodes = { error: 'oops' } as unknown as unknown[];
+    expect((await track(c, showId)).status).toBe(503);
+    fake.shows.get(tvId)!.episodes = [tvEpisode(tvId * 10 + 9, 1, 1, -1, Date.now())];
+    expect((await track(c, showId)).status).toBe(200);
+    expect((await detail(c, showId)).seasons[0]!.episodes).toHaveLength(1);
+  });
+
   it('answers 404 for an unknown Show', async () => {
     const { c } = await setup('Nada');
     expect((await track(c, 99_999_999)).status).toBe(404);
@@ -157,7 +166,8 @@ describe('tracking a Show', () => {
     await c.call('/watch-states', { body: { ops: [op(d.seasons[0]!.episodes[0]!.id, true)] } });
     expect((await c.call(`/shows/${showId}`, { method: 'DELETE' })).status).toBe(204);
     expect(await db.select().from(watchStates).where(eq(watchStates.userId, userId))).toEqual([]);
-    expect((await c.call(`/shows/${showId}`, { method: 'DELETE' })).status).toBe(404);
+    // A retried DELETE is harmless (NFR-4).
+    expect((await c.call(`/shows/${showId}`, { method: 'DELETE' })).status).toBe(204);
     // Catalog rows stay.
     expect(await db.select().from(episodes).where(eq(episodes.showId, showId))).toHaveLength(6);
   });
@@ -191,6 +201,46 @@ describe('Backlog and Upcoming', () => {
     await track(c, recent, 'paused');
     const after = await (await c.call('/backlog')).json<{ shows: { showId: number }[] }>();
     expect(after.shows.map((s) => s.showId)).toEqual([older]);
+  });
+
+  it('orders Shows by their latest pending Episode even past the first page, and pages the rest', async () => {
+    const now = Date.now();
+    const longId = ++showSeq;
+    // 120 pending Episodes, one a day, the latest yesterday.
+    fake.shows.set(longId, {
+      show: tvShow(longId, 'Diaria'),
+      episodes: Array.from({ length: 120 }, (_, i) =>
+        tvEpisode(longId * 1000 + i, 1 + Math.floor(i / 60), (i % 60) + 1, -120 + i, now),
+      ),
+    });
+    fake.search.set('diaria', [longId]);
+    // Antigua's latest pending Episode aired 10 days ago.
+    const { c, showId: older } = await setup('Antigua Dos');
+    const daily = (
+      await (await c.call('/catalog/search?q=diaria')).json<{ results: { id: number }[] }>()
+    ).results[0]!.id;
+    await track(c, older);
+    await track(c, daily);
+
+    const res = await (
+      await c.call('/backlog')
+    ).json<{
+      shows: { showId: number; pending: number; episodes: unknown[] }[];
+    }>();
+    expect(res.shows.map((s) => s.showId)).toEqual([daily, older]);
+    expect(res.shows[0]).toMatchObject({ pending: 120 });
+    expect(res.shows[0]!.episodes).toHaveLength(50);
+
+    const page = await (
+      await c.call(`/backlog?showId=${daily}&offset=50`)
+    ).json<{
+      pending: number;
+      episodes: { number: number; season: number }[];
+    }>();
+    expect(page.pending).toBe(120);
+    expect(page.episodes).toHaveLength(70);
+    expect(page.episodes[0]).toMatchObject({ season: 1, number: 51 });
+    expect((await c.call('/backlog?showId=abc')).status).toBe(400);
   });
 
   it('Upcoming lists Episodes of Watching shows in the window', async () => {
@@ -280,6 +330,8 @@ describe('POST /watch-states', () => {
   it('validates the body', async () => {
     const { c } = await setup('Cuerpo');
     for (const body of [
+      { ops: [{ opId: 'x', episodeId: '7', watched: true, changedAt: 1 }] },
+      { ops: [{ opId: 'x', episodeId: true, watched: true, changedAt: 1 }] },
       {},
       { ops: [] },
       { ops: [{ opId: 'x', episodeId: -1, watched: true, changedAt: 1 }] },

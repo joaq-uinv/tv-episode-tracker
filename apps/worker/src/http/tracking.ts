@@ -6,7 +6,10 @@ import { createApp, readJson, requireUser } from './app';
 /** Catalog search, Tracked Shows, Backlog, Upcoming and Watch States (architecture §6). */
 export const tracking = createApp();
 
+/** A path or query id (always a string on the wire). */
 const id = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+/** A JSON body id: a real number, never coerced from true, "7" or [7]. */
+const bodyId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const SEARCH_CACHE_SECONDS = 3600;
 
 tracking.get('/catalog/search', requireUser, async (c) => {
@@ -50,8 +53,9 @@ tracking.put('/shows/:showId', requireUser, bodyLimit({ maxSize: 1024 }), async 
 tracking.delete('/shows/:showId', requireUser, async (c) => {
   const showId = id.safeParse(c.req.param('showId'));
   if (!showId.success) return c.json({ error: 'bad_request' }, 400);
-  const removed = await c.var.tracking.untrack(c.var.userId, showId.data);
-  return removed ? c.body(null, 204) : c.json({ error: 'not_found' }, 404);
+  // Idempotent (NFR-4): untracking a Show that is not tracked also answers 204.
+  await c.var.tracking.untrack(c.var.userId, showId.data);
+  return c.body(null, 204);
 });
 
 tracking.get('/shows/:showId', requireUser, async (c) => {
@@ -62,7 +66,23 @@ tracking.get('/shows/:showId', requireUser, async (c) => {
 });
 
 tracking.get('/backlog', requireUser, async (c) => {
-  return c.json({ shows: await c.var.tracking.backlog(c.var.userId, Date.now()) });
+  const showIdParam = c.req.query('showId');
+  if (showIdParam === undefined) {
+    return c.json({ shows: await c.var.tracking.backlog(c.var.userId, Date.now()) });
+  }
+  // One Show's Backlog beyond the first page: ?showId=…&offset=…
+  const showId = id.safeParse(showIdParam);
+  const offset = z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(1_000_000)
+    .default(0)
+    .safeParse(c.req.query('offset'));
+  if (!showId.success || !offset.success) return c.json({ error: 'bad_request' }, 400);
+  return c.json(
+    await c.var.tracking.backlogPage(c.var.userId, showId.data, offset.data, Date.now()),
+  );
 });
 
 tracking.get('/upcoming', requireUser, async (c) => {
@@ -76,7 +96,7 @@ tracking.get('/upcoming', requireUser, async (c) => {
 /** Most ops one request may carry: a full "up to here" on a long Show. */
 export const MAX_OPS = 1000;
 
-tracking.post('/watch-states', requireUser, bodyLimit({ maxSize: 128 * 1024 }), async (c) => {
+tracking.post('/watch-states', requireUser, bodyLimit({ maxSize: 256 * 1024 }), async (c) => {
   const body = await readJson(
     c.req,
     z.object({
@@ -84,7 +104,7 @@ tracking.post('/watch-states', requireUser, bodyLimit({ maxSize: 128 * 1024 }), 
         .array(
           z.object({
             opId: z.string().min(1).max(64),
-            episodeId: id,
+            episodeId: bodyId,
             watched: z.boolean(),
             changedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
           }),

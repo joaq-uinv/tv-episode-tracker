@@ -87,9 +87,33 @@ export function zoneOffset(instant: number, timeZone: string): number {
 }
 
 /**
- * The UTC instant of a wall-clock time in `timeZone`. An unknown zone falls
- * back to UTC. (Date-only Episodes use 23:59:59, which no current zone skips
- * or repeats at a DST change.)
+ * Per zone and month, the zone's single offset that month, or null if it
+ * changes within the month. Sampled at the month's edges (±1 day) and
+ * middle, so only months with a DST change (or a shorter-lived offset) pay
+ * for exact lookups. A long Show's Episodes mostly hit this cache: a
+ * request must stay within 10 ms CPU (architecture §11).
+ */
+const monthOffsets = new Map<string, number | null>();
+
+function steadyMonthOffset(year: number, month: number, timeZone: string): number | null {
+  const key = `${timeZone}|${year}-${month}`;
+  let cached = monthOffsets.get(key);
+  if (cached === undefined) {
+    const start = Date.UTC(year, month - 1, 1) - 86_400_000;
+    const end = Date.UTC(year, month, 1) + 86_400_000;
+    const samples = [start, (start + end) / 2, end].map((t) => zoneOffset(t, timeZone));
+    cached = samples.every((o) => o === samples[0]) ? samples[0]! : null;
+    monthOffsets.set(key, cached);
+  }
+  return cached;
+}
+
+/**
+ * The UTC instant of a wall-clock time in `timeZone`. A wall time that
+ * occurs twice (the hour repeated when DST ends) resolves to its *later*
+ * occurrence, so "end of day" is never early; one skipped by a DST jump
+ * resolves to the instant just after the jump. An unknown zone falls back
+ * to UTC.
  */
 export function zonedTimeToUtc(
   year: number,
@@ -102,10 +126,19 @@ export function zonedTimeToUtc(
 ): number {
   const wall = Date.UTC(year, month - 1, day, hour, minute, second);
   try {
-    // Two passes converge for every real-world zone, DST transitions included.
-    let guess = wall - zoneOffset(wall, timeZone);
-    guess = wall - zoneOffset(guess, timeZone);
-    return guess;
+    const steady = steadyMonthOffset(year, month, timeZone);
+    if (steady !== null) return wall - steady;
+    const before = zoneOffset(wall - 86_400_000, timeZone);
+    const after = zoneOffset(wall + 86_400_000, timeZone);
+    let best: number | undefined;
+    for (const offset of new Set([before, after])) {
+      const candidate = wall - offset;
+      if (zoneOffset(candidate, timeZone) === offset && (best === undefined || candidate > best)) {
+        best = candidate;
+      }
+    }
+    // Inside a DST gap no candidate is valid: use the offset from before the jump.
+    return best ?? wall - before;
   } catch {
     return wall;
   }

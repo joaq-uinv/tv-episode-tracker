@@ -16,7 +16,9 @@ import type { WatchOp } from '../repositories/watchStates';
  * Tracking use cases (spec FR-10–FR-25). Routes validate and authenticate;
  * this layer combines the Catalog with the User's own data.
  */
+/** Backlog Episodes per Show in GET /backlog; the rest are paged per Show. */
 export const BACKLOG_PER_SHOW = 50;
+export const BACKLOG_PAGE_MAX = 500;
 /** Clamp for client clocks (architecture §7). */
 export const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 
@@ -118,8 +120,10 @@ export function trackingService(db: Db, repos: Repositories, catalog: CatalogPro
       const specials: ShowEpisodeDto[] = [];
       for (const e of eps) {
         const dto = { ...episodeDto(e), watched: watched.has(e.id) };
+        const season = seasons.get(e.season);
         if (dto.isSpecial) specials.push(dto);
-        else seasons.set(e.season, [...(seasons.get(e.season) ?? []), dto]);
+        else if (season) season.push(dto);
+        else seasons.set(e.season, [dto]);
       }
       return {
         id: show.id,
@@ -136,27 +140,55 @@ export function trackingService(db: Db, repos: Repositories, catalog: CatalogPro
       };
     },
 
-    /** The Backlog grouped by Show, most recently Aired first (FR-24). */
+    /**
+     * The Backlog grouped by Show, most recently Aired first (FR-24): the
+     * first BACKLOG_PER_SHOW Episodes of each Show plus its full count; the
+     * rest of a Show's Backlog comes from backlogPage().
+     */
     async backlog(userId: UserId, now: number) {
-      const rows = (await repos.trackedShows.backlogEpisodes(userId, now, BACKLOG_PER_SHOW)).map(
-        (r) => ({ ...asRef(r), pendingInShow: r.pendingInShow }),
-      );
+      const rows = (
+        await repos.trackedShows.backlogEpisodes(userId, now, { limit: BACKLOG_PER_SHOW })
+      ).map((r) => ({ ...asRef(r), pendingInShow: r.pendingInShow, showLatest: r.latestAiredAt }));
       const byShow = new Map<number, typeof rows>();
-      for (const r of rows) byShow.set(r.showId, [...(byShow.get(r.showId) ?? []), r]);
+      for (const r of rows) {
+        const list = byShow.get(r.showId);
+        if (list) list.push(r);
+        else byShow.set(r.showId, [r]);
+      }
       const input: TrackedEpisodes<(typeof rows)[number]>[] = [...byShow.entries()].map(
         ([showId, episodes]) => ({ showId, watching: true, episodes }),
       );
-      return backlog(input, new Set(), now).map((g) => {
-        const first = g.episodes[0]!;
-        return {
-          showId: g.showId,
-          showName: first.showName,
-          posterUrl: first.posterUrl,
-          pending: first.pendingInShow,
-          latestAiredAt: g.latestAiredAt,
-          episodes: g.episodes.map(episodeDto),
-        };
+      // The domain rule groups and orders within a Show; across Shows the
+      // order uses each Show's latest pending air time over *all* its
+      // pending Episodes, not only the ones returned.
+      return backlog(input, new Set(), now)
+        .map((g) => {
+          const first = g.episodes[0]!;
+          return {
+            showId: g.showId,
+            showName: first.showName,
+            posterUrl: first.posterUrl,
+            pending: first.pendingInShow,
+            latestAiredAt: first.showLatest,
+            episodes: g.episodes.map(episodeDto),
+          };
+        })
+        .sort((a, b) => b.latestAiredAt - a.latestAiredAt || a.showId - b.showId);
+    },
+
+    /** More of one Show's Backlog, in air order (FR-24 "all"). */
+    async backlogPage(userId: UserId, showId: number, offset: number, now: number) {
+      const rows = await repos.trackedShows.backlogEpisodes(userId, now, {
+        showId,
+        offset,
+        limit: BACKLOG_PAGE_MAX,
       });
+      return {
+        showId,
+        offset,
+        pending: rows[0]?.pendingInShow ?? 0,
+        episodes: rows.map(episodeDto),
+      };
     },
 
     /** Episodes of Watching shows airing in the next `days` days (FR-25). */

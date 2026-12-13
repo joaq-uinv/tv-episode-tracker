@@ -1,6 +1,6 @@
 # Architecture — TV Episode Tracker
 
-Status: agreed · Last updated: 2026-12-05
+Status: agreed · Last updated: 2026-12-13
 Requirements: [`spec.md`](spec.md) · Glossary: [`CONTEXT.md`](../CONTEXT.md) · Decisions: [`adr/`](adr/)
 
 ## 1. Overview
@@ -19,14 +19,14 @@ A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram we
 ├── docs/ (spec, architecture, design, plan, adr/)
 ├── packages/
 │   └── shared/            # Zod schemas, DTO types, domain rules shared by client & server
-│       └── src/domain/    # pure functions: airedAt(), nextEpisode(), backlog(), releaseBatches() (from Phase 1)
+│       └── src/domain/    # pure functions: airedAt(), nextEpisode(), backlog(), upcoming(), releaseBatches(), previousUnwatched(), upToHere(), seasonEpisodes()
 ├── apps/
 │   ├── worker/            # Hono API, Telegram webhook, scheduled jobs
 │   │   ├── src/
 │   │   │   ├── index.ts           # fetch + scheduled entry points
 │   │   │   ├── http/              # routes (thin): auth, shows, episodes, settings, telegram
 │   │   │   ├── services/          # use cases: tracking, alerts, traktSync, catalogRefresh, linking
-│   │   │   ├── repositories/      # the ONLY layer that touches D1; every method takes userId
+│   │   │   ├── repositories/      # the ONLY layer that touches D1; every user-owned method takes userId (catalog.ts: shared Shows/Episodes, no userId)
 │   │   │   ├── providers/         # CatalogProvider (TVmaze), TraktClient, TelegramClient, Notifier
 │   │   │   ├── jobs/              # scheduled job steps with cursors and budgets
 │   │   │   └── security/          # sessions, WebAuthn, recovery codes, rate limit, web hardening, crypto (AES-GCM), HMAC for callback data
@@ -36,7 +36,7 @@ A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram we
 └── pnpm-workspace.yaml
 ```
 
-Layering rule: `http` → `services` → `repositories`/`providers`. The one exception is `security/`, which reads and writes the credential tables (`sessions`, `passkeys`, `recovery_codes`, `webauthn_challenges`, `rate_limits`) to resolve *who* is calling before any `UserId` exists; everything a signed-in User does afterwards goes through repositories. Routes do validation (Zod) and auth only; services hold use cases; pure domain rules live in `packages/shared/src/domain` and are unit-tested without I/O.
+Layering rule: `http` → `services` → `repositories`/`providers`. The one exception is `security/`, which reads and writes the credential tables (`sessions`, `passkeys`, `recovery_codes`, `webauthn_challenges`, `rate_limits`) to resolve *who* is calling before any `UserId` exists; everything a signed-in User does afterwards goes through repositories. Routes do validation (Zod) and auth only; services hold use cases; pure domain rules live in `packages/shared/src/domain` and are unit-tested without I/O. Where a repository answers a rule in SQL for speed (Next Episode, Backlog, Upcoming), a test checks on random data that it agrees with the domain function.
 
 ## 3. Tech stack
 
@@ -125,7 +125,7 @@ The main defence against leaks between Users is structural:
 2. **Routes never accept a user id** from path, query or body.
 3. **Composite keys**: user-owned tables use `(user_id, …)` primary keys, so an Episode id from another User's request still only touches the caller's rows.
 4. **Bot**: every update resolves `chat_id → user_id` via `telegram_links`; unknown chats only get `/start` and `/link`. Callback data is `v1:<action>:<entityId>:<hmac8>` (≤ 64 bytes), where the HMAC covers `chat_id`, so a forwarded button cannot act for another chat.
-5. **Isolation test suite**: a table-driven test creates Users A and B and calls every endpoint and bot action as A against B's entities, expecting 404 and no state change.
+5. **Isolation test suite**: a table-driven test creates Users A and B and calls every endpoint and bot action as A against B's entities and asserts that none of B's rows change and that A's answer reveals nothing of B's (no B-owned rows, B's Watch States never shown). Endpoints that address a User-owned entity of B answer 404; endpoints over shared Catalog data (a Show B also tracks) answer from A's own state, including the case where A and B track the same Show.
 6. **Secrets** (`BOOTSTRAP_TOKEN`, `TOKEN_ENCRYPTION_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TRAKT_CLIENT_ID/SECRET`, `HEALTHCHECK_URL`, `VAPID_*`) are Wrangler secrets. `BOOTSTRAP_TOKEN` is accepted only while no User exists, and the Owner deletes it after the first sign-in. Sessions need no secret: the cookie holds 32 random bytes and the database only their SHA-256.
 7. **Web hardening**: strict CSP (PWA assets: `apps/web/public/_headers`, since the assets layer serves them without running Worker code; API responses: `default-src 'none'`, set by the Worker), `__Host-` session cookie with `HttpOnly; Secure; SameSite=Lax` plus an `Origin` check on every state-changing `/api` request (exempt: the Telegram webhook, which has its own secret), rate limiting on auth endpoints (D1 fixed-window counter per client IP, IPv6 by /64 — a client holding many /64s can spread across buckets, an accepted limit for a single-Owner app: passkey routes 30 per 10 min, recovery 5 per 15 min), no third-party scripts. `APP_ORIGIN` (a Wrangler var) names the canonical origin once a custom domain exists: passkeys are bound to its hostname and the `Origin` check requires it, so the same Worker reached through `*.workers.dev` cannot register or use passkeys for another RP id. Unset, the request's own origin is used. Expired WebAuthn challenges are also purged whenever a new one is stored.
 
@@ -142,9 +142,9 @@ The main defence against leaks between Users is structural:
 | `GET /catalog/search?q=` | Search TVmaze (proxied, cached 1 h in the Cache API, which is a no-op on `*.workers.dev`). Results are saved as Show rows without Episodes so they get local ids; every `:showId` below is that local id |
 | `GET /shows?status=` | Tracked Shows with Next Episode id, Aired and Unwatched counts |
 | `PUT /shows/:showId` | Track/update status `{ status }` (idempotent upsert; loads the Show's Episodes from the Catalog the first time it is tracked or viewed) |
-| `DELETE /shows/:showId` | Untrack; also deletes the User's Watch States for its Episodes (FR-12) |
+| `DELETE /shows/:showId` | Untrack; also deletes the User's Watch States for its Episodes (FR-12). 204 also when not tracked, so a retry is harmless |
 | `GET /shows/:showId` | Show detail: seasons, episodes, watch states, Specials apart; also for an untracked Show (search result) |
-| `GET /backlog` | Backlog grouped by Show, most recently Aired first; at most 50 Episodes per Show plus the Show's full pending count |
+| `GET /backlog` | Backlog grouped by Show, ordered by each Show's most recently Aired pending Episode; the first 50 Episodes per Show plus the Show's full pending count. `GET /backlog?showId=&offset=` returns up to 500 more of one Show's Backlog |
 | `GET /upcoming?days=14` | Upcoming Episodes (`days` 1–30, at most 500) |
 | `POST /watch-states` | Batch of ops `{ ops: [{ opId, episodeId, watched, changedAt }] }` (at most 1000) — used for single toggles, "up to here", season, and the offline queue. Answers each op's result: `applied`, `duplicate` or `not_tracked` (Episodes only of Shows the User tracks) |
 | `POST /telegram/link-code` | Generate a one-time link code |
@@ -163,7 +163,8 @@ The main defence against leaks between Users is structural:
 | Path | Rule |
 |---|---|
 | `POST /watch-states` | Each op has a client-generated `opId` (UUID). Seen `opId` → skipped. An op for a Show the User does not track is refused and not recorded, so it applies if retried after tracking. The Watch State upserts and the `applied_ops` inserts for a batch run in one D1 transaction, each a single statement over the ops sent as one JSON parameter, so a batch costs a constant number of queries however many ops it has. Otherwise **last-write-wins on `changedAt`** against `watch_states.changed_at`; a change with an equal `changedAt` counts as already applied, and `first_watched_at` always keeps the earliest Watched time, even from a change that loses. The service clamps a client `changedAt` to at most the server's now plus 5 minutes, so a device with a wrong clock cannot freeze an Episode's state. Ops always carry the explicit target state and an explicit episode list (never "toggle" or "up to here" semantics on the server). |
-| `PUT /shows/:id` | Upsert; same body twice = same state. |
+| `PUT /shows/:id` | Upsert; same body twice = same state (`status_changed_at` moves only on a real change). |
+| `DELETE /shows/:id` | Deleting what is already gone is a no-op answered 204. |
 | Telegram webhook | Insert `update_id` into `telegram_updates` first; conflict → return 200 and do nothing. Respond 200 quickly; heavy work stays bounded. |
 | Telegram callback buttons | Map to the same `watch-states` service with `opId = "tg:" + callback_query.id`. |
 | Trakt push (`add`) | Not idempotent on Trakt's side (multiple plays). Outbox item → on retry, first `GET /sync/history/episodes/:traktId` for that user; if already present at/after `changed_at`, mark done without posting. |

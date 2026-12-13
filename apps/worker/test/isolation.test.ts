@@ -156,7 +156,7 @@ const cases: IsolationCase[] = [
     covers: 'trackedShows.backlogEpisodes',
     name: 'does not return B’s Backlog',
     async run({ repos, a }) {
-      expect(await repos.trackedShows.backlogEpisodes(a, 1e15, 50)).toEqual([]);
+      expect(await repos.trackedShows.backlogEpisodes(a, 1e15, { limit: 50 })).toEqual([]);
     },
   },
   {
@@ -243,10 +243,58 @@ const httpCases: { name: string; run: (ctx: TwoUsers, cookie: string) => Promise
     },
   },
   {
-    name: 'DELETE /shows/:id answers 404 for B’s Tracked Show',
+    name: 'DELETE /shows/:id leaves B’s Tracked Show and Watch States alone',
     async run({ showId }, cookie) {
       const res = await client().call(`/shows/${showId}`, { method: 'DELETE', cookie });
-      expect(res.status).toBe(404);
+      expect(res.status).toBe(204);
+    },
+  },
+  {
+    name: 'when A tracks the same Show, A’s views ignore B’s Watch States',
+    async run({ showId, episodeIds }, cookie) {
+      const c = client();
+      c.cookie = cookie;
+      await c.call(`/shows/${showId}`, { method: 'PUT', body: { status: 'watching' } });
+      // B has Episode 1 Watched; for A it is still the Next Episode.
+      const list = await (
+        await c.call('/shows')
+      ).json<{
+        shows: { nextEpisodeId: number; unwatched: number }[];
+      }>();
+      expect(list.shows).toEqual([
+        expect.objectContaining({ nextEpisodeId: episodeIds[0], unwatched: 2 }),
+      ]);
+      const backlog = await (
+        await c.call('/backlog')
+      ).json<{
+        shows: { episodes: { id: number }[] }[];
+      }>();
+      expect(backlog.shows[0]!.episodes.map((e) => e.id)).toEqual(episodeIds);
+      const page = await (
+        await c.call(`/backlog?showId=${showId}`)
+      ).json<{
+        episodes: { id: number }[];
+      }>();
+      expect(page.episodes.map((e) => e.id)).toEqual(episodeIds);
+      const detail = await (
+        await c.call(`/shows/${showId}`)
+      ).json<{
+        seasons: { episodes: { watched: boolean }[] }[];
+      }>();
+      expect(detail.seasons.flatMap((s) => s.episodes).map((e) => e.watched)).toEqual([
+        false,
+        false,
+      ]);
+      // A marks and unmarks; B's rows are checked by the snapshot.
+      await c.call('/watch-states', {
+        body: {
+          ops: [
+            { opId: 'a1', episodeId: episodeIds[0], watched: false, changedAt: 99_000 },
+            { opId: 'a2', episodeId: episodeIds[1], watched: true, changedAt: 99_000 },
+          ],
+        },
+      });
+      await c.call(`/shows/${showId}`, { method: 'DELETE' });
     },
   },
   {

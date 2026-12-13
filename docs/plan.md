@@ -35,7 +35,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 
 ### 1b. Catalog & tracking
 - [x] `CatalogProvider` + TVmaze implementation (search, show with episodes, updates) with fixtures (built in TVmaze's documented shape; re-check against live payloads once staging can reach TVmaze).
-- [x] Domain: `airedAt`, `nextEpisode`, `backlog`, `releaseBatches`, `upcoming` (unit tests first); the SQL views are tested to agree with them.
+- [x] Domain: `airedAt`, `nextEpisode`, `backlog`, `releaseBatches`, `upcoming` (unit tests first); the SQL queries behind Next Episode, Backlog and Upcoming are tested to agree with them.
 - [x] Endpoints: search, track/untrack/status, show detail, backlog, upcoming.
 - [x] `POST /watch-states` with opId dedupe + LWW; "previous N" prompt support (`previousUnwatched`), season / up-to-here (`seasonEpisodes`, `upToHere`) in `packages/shared`.
 - [x] Isolation tests for all of the above.

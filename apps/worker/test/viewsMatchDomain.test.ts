@@ -81,7 +81,7 @@ describe('SQL views agree with the domain rules', () => {
       expect(row.nextEpisodeId).toBe(nextEpisode(t.episodes, watched, now)?.id ?? null);
     }
 
-    const sqlBacklog = await repos.trackedShows.backlogEpisodes(user, now, 1000);
+    const sqlBacklog = await repos.trackedShows.backlogEpisodes(user, now, { limit: 1000 });
     const expected = backlog(tracked, watched, now).flatMap((g) => g.episodes.map((e) => e.id));
     expect(sqlBacklog.map((r) => r.id).sort()).toEqual([...expected].sort());
 
