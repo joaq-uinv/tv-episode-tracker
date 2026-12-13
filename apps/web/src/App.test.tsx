@@ -45,6 +45,20 @@ describe('session', () => {
     expect(await screen.findByRole('button', { name: 'Ingresar con passkey' })).toBeTruthy();
   });
 
+  it('stays signed in, and says so, when sign-out cannot reach the server', async () => {
+    renderApp('/ajustes', ({ method, path }) => {
+      if (method === 'POST' && path === '/auth/logout') throw new TypeError('Failed to fetch');
+      if (path === '/me') return ME;
+      if (path === '/auth/passkeys') return { status: 200, body: { passkeys: [] } };
+      return undefined;
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Cerrar sesión' }));
+    expect(await screen.findByText(/No se pudo cerrar la sesión/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cerrar sesión' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Ingresar con passkey' })).toBeNull();
+  });
+
   it('signs out to the sign-in screen', async () => {
     let signedIn = true;
     const { calls } = renderApp('/ajustes', ({ method, path }) => {

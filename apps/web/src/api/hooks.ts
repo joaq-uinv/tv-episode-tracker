@@ -210,7 +210,8 @@ export function useUpdateSettings() {
     mutationKey: keys.settings,
     mutationFn: (patch: SettingsPatch) => api<Me>('/me/settings', { method: 'PATCH', body: patch }),
     // Answers can arrive out of order: only the last one in flight is
-    // trusted, and /me is read again once none is left.
+    // trusted, and /me is read again once none is left. (isMutating counts
+    // this mutation too: it is still pending while these callbacks run.)
     onSuccess: (me) => {
       if (qc.isMutating({ mutationKey: keys.settings }) === 1) qc.setQueryData(keys.me, me);
     },
@@ -268,9 +269,15 @@ export function useLogout() {
   const snack = useSnackbar();
   return useMutation({
     mutationFn: () => api('/auth/logout', { method: 'POST', body: {} }),
-    onError: () =>
-      snack({ text: 'No se pudo cerrar la sesión en el servidor: probá de nuevo con conexión.' }),
-    // Either way this device forgets the User's data.
-    onSettled: () => dropSession(qc),
+    // Only a revoked session signs out: if the server did not answer, the
+    // cookie still works, so looking signed out would mislead the next
+    // person at this device. (A 401 means already signed out: the
+    // MutationCache handler drops the session.)
+    onSuccess: () => dropSession(qc),
+    onError: (error) => {
+      if (!isUnauthorized(error)) {
+        snack({ text: 'No se pudo cerrar la sesión. Necesitás conexión; probá de nuevo.' });
+      }
+    },
   });
 }
