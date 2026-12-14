@@ -165,26 +165,37 @@ export function trackedShowsRepository(db: Db) {
       aired: number;
       watched: number;
     }> {
-      const [seasons, counts] = await Promise.all([
-        db.all<{ season: number; isSpecial: number; firstEpisodeId: number }>(sql`
-          select "season", "isSpecial", "firstEpisodeId" from (
-            select e.season as "season", e.is_special as "isSpecial", e.id as "firstEpisodeId",
-              row_number() over (
-                partition by e.is_special, case when e.is_special = 1 then 0 else e.season end
-                order by e.season, e.number, e.id) as "rank"
-            from episodes e where e.show_id = ${showId})
-          where "rank" = 1
-          order by "isSpecial", "season"`),
-        db.all<{ aired: number; watched: number | null }>(sql`
-          select count(*) as "aired", sum(case when w.watched = 1 then 1 else 0 end) as "watched"
+      // One scan: the window keeps each season's first Episode and carries the
+      // Show-wide counts on every row.
+      const rows = await db.all<{
+        season: number;
+        isSpecial: number;
+        firstEpisodeId: number;
+        aired: number;
+        watched: number;
+      }>(sql`
+        select "season", "isSpecial", "firstEpisodeId", "aired", "watched" from (
+          select e.season as "season", e.is_special as "isSpecial", e.id as "firstEpisodeId",
+            row_number() over (
+              partition by e.is_special, case when e.is_special = 1 then 0 else e.season end
+              order by e.season, e.number, e.id) as "rank",
+            sum(case when e.is_special = 0 and e.aired_at <= ${now} then 1 else 0 end)
+              over () as "aired",
+            sum(case when e.is_special = 0 and e.aired_at <= ${now} and w.watched = 1
+              then 1 else 0 end) over () as "watched"
           from episodes e
           left join watch_states w on w.episode_id = e.id and w.user_id = ${userId}
-          where e.show_id = ${showId} and e.is_special = 0 and e.aired_at <= ${now}`),
-      ]);
+          where e.show_id = ${showId})
+        where "rank" = 1
+        order by "isSpecial", "season"`);
       return {
-        seasons: seasons.map((r) => ({ ...r, isSpecial: Boolean(r.isSpecial) })),
-        aired: counts[0]?.aired ?? 0,
-        watched: counts[0]?.watched ?? 0,
+        seasons: rows.map((r) => ({
+          season: r.season,
+          isSpecial: Boolean(r.isSpecial),
+          firstEpisodeId: r.firstEpisodeId,
+        })),
+        aired: rows[0]?.aired ?? 0,
+        watched: rows[0]?.watched ?? 0,
       };
     },
 

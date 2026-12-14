@@ -397,6 +397,20 @@ describe('/shows', () => {
     expect(marked.body.text).toContain(`(${SEASON_PAGE_SIZE + 1}–`);
   });
 
+  it('answers when the Catalog fails while opening a Show it has not loaded yet', async () => {
+    const { chatId } = await linkedUser();
+    const [show] = await db
+      .insert(shows)
+      .values({ tvmazeId: ++tvmazeSeq, name: 'Sin cargar' })
+      .returning({ id: shows.id });
+    tv.status = 503;
+    const opened = await tap(chatId, {
+      text: '',
+      callback_data: await signCallback(SECRET, chatId, 'o', show!.id),
+    });
+    expect(opened.body.text).toBe(TEXT.tryAgain);
+  });
+
   it('says when there are no Shows', async () => {
     const { chatId } = await linkedUser();
     expect((await send(chatId, '/shows')).body.text).toBe(TEXT.showsEmpty);

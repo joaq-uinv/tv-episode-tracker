@@ -201,7 +201,13 @@ export async function showView(d: ViewDeps, showId: number): Promise<View> {
   let show = await d.catalog.show(showId);
   // A Show not yet loaded from the Catalog (never tracked by anyone): load it once.
   if (show && show.refreshedAt === null) {
-    await d.tracking.detail(d.userId, showId, d.now);
+    try {
+      await d.tracking.detail(d.userId, showId, d.now);
+    } catch (error) {
+      // The Catalog failed: say so rather than have Telegram redeliver the press.
+      console.warn(error);
+      return { text: TEXT.tryAgain, keyboard: [[await button(d, '↩️ Estados', 'f', 1)]] };
+    }
     show = await d.catalog.show(showId);
   }
   if (!show) return { text: TEXT.showGone, keyboard: [[await button(d, '↩️ Estados', 'f', 1)]] };
