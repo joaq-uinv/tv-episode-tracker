@@ -1,7 +1,8 @@
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { telegramClient } from '../providers/telegram';
+import { telegramClient, TelegramError } from '../providers/telegram';
 import { catalogRepository } from '../repositories/catalog';
+import { telegramUpdatesRepository } from '../repositories/telegramUpdates';
 import { handleUpdate, type Update } from '../services/bot';
 import {
   generateLinkCode,
@@ -9,9 +10,8 @@ import {
   LINK_CODE_TTL_MS,
   webhookSecretValid,
 } from '../security/telegram';
+import { hit } from '../security/rateLimit';
 import { createApp, readJson, requireUser } from './app';
-import { eq } from 'drizzle-orm';
-import { telegramUpdates } from '../db/schema';
 
 /** Telegram: the webhook (public, secret-guarded) and linking from Ajustes (spec FR-42). */
 export const telegram = createApp();
@@ -39,10 +39,10 @@ const updateSchema = z.object({
 
 /**
  * Telegram updates (architecture §6, §7, §9). The secret header comes first;
- * then the update_id is recorded, and a repeat delivery does nothing (FR-53).
- * If handling fails, the record is removed and Telegram gets a 500, so it
+ * then the update_id is claimed, and a repeat delivery does nothing (FR-53).
+ * A transient failure releases the claim and answers 500, so Telegram
  * redelivers; watch changes carry the callback id as op id, so a redelivery
- * cannot apply one twice.
+ * cannot apply one twice. A permanent Telegram refusal is acknowledged.
  */
 telegram.post('/webhook', bodyLimit({ maxSize: 64 * 1024 }), async (c) => {
   if (!configured(c.env)) return c.json({ error: 'not_found' }, 404);
@@ -55,14 +55,9 @@ telegram.post('/webhook', bodyLimit({ maxSize: 64 * 1024 }), async (c) => {
   if (!update) return c.body(null, 200);
 
   const db = c.var.db;
-  const fresh = await db
-    .insert(telegramUpdates)
-    .values({ updateId: update.update_id })
-    .onConflictDoNothing()
-    .returning({ updateId: telegramUpdates.updateId });
-  if (fresh.length === 0) return c.body(null, 200);
+  const updates = telegramUpdatesRepository(db);
+  if (!(await updates.claim(update.update_id))) return c.body(null, 200);
 
-  const now = Date.now();
   try {
     await handleUpdate(update as Update, {
       db,
@@ -70,14 +65,36 @@ telegram.post('/webhook', bodyLimit({ maxSize: 64 * 1024 }), async (c) => {
       catalog: catalogRepository(db),
       tracking: c.var.tracking,
       secret,
-      now,
+      now: Date.now(),
     });
   } catch (error) {
-    await db.delete(telegramUpdates).where(eq(telegramUpdates.updateId, update.update_id));
+    if (permanent(error)) {
+      // Retrying cannot help (e.g. the User blocked the bot): acknowledge.
+      console.warn(error);
+      return c.body(null, 200);
+    }
+    try {
+      await updates.release(update.update_id);
+    } catch (releaseError) {
+      console.error(releaseError);
+    }
     throw error;
   }
   return c.body(null, 200);
 });
+
+/** A Telegram refusal that a redelivery would repeat: any 4xx except 429. */
+function permanent(error: unknown) {
+  return (
+    error instanceof TelegramError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 429
+  );
+}
+
+/** Link-code requests per User; each voids the previous code. */
+const LINK_CODE_RULE = { bucket: 'tg-link-code', limit: 10, windowMs: 15 * 60 * 1000 };
 
 /** Link status for Ajustes. */
 telegram.get('/link', requireUser, async (c) => {
@@ -106,8 +123,14 @@ async function botUsername(token: string): Promise<string | null> {
 /** A one-time code (10 minutes) for `/link <code>` or the t.me deep link. */
 telegram.post('/link-code', requireUser, async (c) => {
   if (!configured(c.env)) return c.json({ error: 'telegram_not_configured' }, 503);
-  const code = generateLinkCode();
   const now = Date.now();
+  if (
+    (await hit(c.var.db, `tg-link-code:${c.var.userId}`, LINK_CODE_RULE, now)) >
+    LINK_CODE_RULE.limit
+  ) {
+    return c.json({ error: 'rate_limited' }, 429);
+  }
+  const code = generateLinkCode();
   const expiresAt = now + LINK_CODE_TTL_MS;
   await c.var.repos.telegram.replaceLinkCode(
     c.var.userId,

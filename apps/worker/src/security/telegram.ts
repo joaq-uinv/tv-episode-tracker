@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { telegramLinkCodes, telegramLinks } from '../db/schema';
 import type { UserId } from '../repositories/userId';
@@ -46,8 +46,11 @@ export type LinkResult = 'linked' | 'invalid' | 'chat_taken';
 
 /**
  * Uses a link code once and links the chat to its User, replacing that
- * User's previous Linked Chat. A chat already linked to another User is
- * refused (a Linked Chat belongs to exactly one User).
+ * User's previous Linked Chat. Using the code and writing the link are one
+ * D1 batch (a transaction), so a failure leaves the code unused. A chat
+ * linked to another User is refused without using the code (a Linked Chat
+ * belongs to exactly one User). A redelivered /link, after the link was
+ * made, answers 'linked' again.
  */
 export async function redeemLinkCode(
   db: Db,
@@ -58,25 +61,31 @@ export async function redeemLinkCode(
   const normalized = normalizeLinkCode(input);
   if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(normalized)) return 'invalid';
   const codeHash = await sha256Hex(normalized);
+  const [code] = await db
+    .select()
+    .from(telegramLinkCodes)
+    .where(eq(telegramLinkCodes.codeHash, codeHash));
+  if (!code) return 'invalid';
   const current = await linkedUser(db, chatId);
-  const [row] = await db
-    .update(telegramLinkCodes)
-    .set({ usedAt: now })
-    .where(
-      and(
-        eq(telegramLinkCodes.codeHash, codeHash),
-        isNull(telegramLinkCodes.usedAt),
-        gt(telegramLinkCodes.expiresAt, now),
-      ),
-    )
-    .returning({ userId: telegramLinkCodes.userId });
-  if (!row) return 'invalid';
-  if (current !== undefined && current !== row.userId) return 'chat_taken';
-  await db
-    .insert(telegramLinks)
-    .values({ userId: row.userId, chatId, linkedAt: now })
-    .onConflictDoUpdate({ target: telegramLinks.userId, set: { chatId, linkedAt: now } });
-  return 'linked';
+  if (code.usedAt !== null) return current === code.userId ? 'linked' : 'invalid';
+  if (code.expiresAt <= now) return 'invalid';
+  if (current !== undefined && current !== code.userId) return 'chat_taken';
+  const [used] = await db.$client.batch<{ user_id: string }>([
+    db.$client
+      .prepare(
+        `update telegram_link_codes set used_at = ?1
+         where code_hash = ?2 and used_at is null and expires_at > ?1 returning user_id`,
+      )
+      .bind(now, codeHash),
+    db.$client
+      .prepare(
+        `insert into telegram_links (user_id, chat_id, linked_at)
+         select user_id, ?3, ?1 from telegram_link_codes where code_hash = ?2 and used_at = ?1
+         on conflict (user_id) do update set chat_id = excluded.chat_id, linked_at = excluded.linked_at`,
+      )
+      .bind(now, codeHash, chatId),
+  ]);
+  return used && used.results.length > 0 ? 'linked' : 'invalid';
 }
 
 // --- Callback data (architecture §5.4) ---------------------------------------

@@ -17,7 +17,6 @@ export function episodeLine(ep: {
 export const TEXT = {
   unlinked:
     'Este bot es privado. Si tenés cuenta, generá un código en Ajustes → Telegram y enviá /link CODIGO.',
-  privateOnly: 'Este bot funciona solo en chats privados.',
   linkUsage: 'Enviá /link seguido del código que ves en Ajustes → Telegram.',
   linked:
     '✅ Listo: este chat quedó vinculado. Acá te van a llegar los avisos de capítulos nuevos.',

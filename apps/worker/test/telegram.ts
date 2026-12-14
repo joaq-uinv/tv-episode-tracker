@@ -8,7 +8,15 @@ export interface SentCall {
 
 /** Records Bot API calls; `failNext` makes the next call answer 500. Any other fetch fails. */
 export function fakeTelegram() {
-  const state = { calls: [] as SentCall[], failNext: false };
+  const state = {
+    calls: [] as SentCall[],
+    /** Answers for the next calls, in order: an HTTP status and description. */
+    failures: [] as { status: number; description: string }[],
+    /** Shorthand: the next call answers 500. */
+    set failNext(on: boolean) {
+      if (on) state.failures.push({ status: 500, description: 'boom' });
+    },
+  };
   vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname !== 'api.telegram.org') throw new Error(`unexpected fetch ${url.href}`);
@@ -16,13 +24,13 @@ export function fakeTelegram() {
     const raw = typeof init?.body === 'string' ? init.body : '{}';
     const body = JSON.parse(raw) as Record<string, unknown>;
     state.calls.push({ method, body });
-    if (state.failNext) {
-      state.failNext = false;
-      return Promise.resolve(Response.json({ ok: false, description: 'boom' }, { status: 500 }));
+    const failure = state.failures.shift();
+    if (failure) {
+      const { status, description } = failure;
+      return Promise.resolve(Response.json({ ok: false, description }, { status }));
     }
-    if (method === 'getMe')
-      return Response.json({ ok: true, result: { username: 'episodios_test_bot' } });
-    return Response.json({ ok: true, result: true });
+    const result = method === 'getMe' ? { username: 'episodios_test_bot' } : true;
+    return Promise.resolve(Response.json({ ok: true, result }));
   });
   return state;
 }

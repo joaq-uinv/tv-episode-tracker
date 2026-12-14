@@ -45,10 +45,8 @@ export async function handleUpdate(update: Update, deps: Deps): Promise<void> {
 async function onMessage(message: NonNullable<Update['message']>, deps: Deps) {
   const { chat } = message;
   const text = message.text?.trim() ?? '';
-  if (chat.type !== 'private') {
-    if (text.startsWith('/')) await deps.telegram.sendMessage(chat.id, TEXT.privateOnly);
-    return;
-  }
+  // Groups and channels are never served, not even with a reply.
+  if (chat.type !== 'private') return;
   const [command = '', ...args] = text.split(/\s+/);
   const name = command.replace(/@\w+$/, '').toLowerCase();
 
@@ -59,7 +57,9 @@ async function onMessage(message: NonNullable<Update['message']>, deps: Deps) {
   }
   const userId = await linkedUser(deps.db, chat.id);
   if (!userId) {
-    await deps.telegram.sendMessage(chat.id, name === '/link' ? TEXT.linkUsage : TEXT.unlinked);
+    // FR-42: an unlinked chat gets answers to /start and /link only.
+    if (name === '/start') await deps.telegram.sendMessage(chat.id, TEXT.unlinked);
+    else if (name === '/link') await deps.telegram.sendMessage(chat.id, TEXT.linkUsage);
     return;
   }
   // Commands for Linked Chats arrive with the next part of Phase 1d.
@@ -118,7 +118,8 @@ async function onCallback(query: NonNullable<Update['callback_query']>, deps: De
   const action = await verifyCallback(deps.secret, chatId, query.data);
   const userId = action && (await linkedUser(deps.db, chatId));
   if (!action || !userId) {
-    await deps.telegram.answerCallback(query.id, action ? TEXT.unlinked : TEXT.forgedButton);
+    // An unlinked chat learns nothing; a linked one is told the button is stale.
+    await deps.telegram.answerCallback(query.id, action ? undefined : TEXT.forgedButton);
     return;
   }
   const ep = await deps.catalog.episodeWithShow(action.id);

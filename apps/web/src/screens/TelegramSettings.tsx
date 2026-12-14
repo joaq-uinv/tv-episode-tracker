@@ -37,8 +37,11 @@ export function TelegramSettings() {
   useEffect(() => {
     if (!code) return;
     const timer = setInterval(() => {
-      setNow(Date.now());
-      void qc.invalidateQueries({ queryKey: keys.telegram });
+      const t = Date.now();
+      setNow(t);
+      // Stops once the code expires (the Vincular button comes back).
+      if (t >= code.expiresAt) setCode(null);
+      else void qc.invalidateQueries({ queryKey: keys.telegram });
     }, 5000);
     return () => clearInterval(timer);
   }, [code, qc]);
@@ -49,6 +52,13 @@ export function TelegramSettings() {
     }
   }, [code, link.data?.linked, snack]);
 
+  if (link.isError) {
+    return (
+      <button type="button" className="button" onClick={() => void link.refetch()}>
+        Reintentar
+      </button>
+    );
+  }
   if (!link.data) return null;
   if (!link.data.available) {
     return <p className="muted small">El bot todavía no está configurado en el servidor.</p>;
@@ -97,7 +107,7 @@ export function TelegramSettings() {
   const left = code ? Math.max(0, Math.ceil((code.expiresAt - now) / 60_000)) : 0;
   if (code && left > 0) {
     return (
-      <div className="stack">
+      <div className="stack" role="status">
         <p className="link-code tabular">{spaced(code.code)}</p>
         <p className="muted small">
           {code.botUsername ? (

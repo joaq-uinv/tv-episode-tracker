@@ -37,25 +37,33 @@ async function linkedChat(cookie: string) {
 
 describe('webhook', () => {
   it('refuses requests without the secret, with no Origin needed', async () => {
-    expect((await deliver(message(newChatId(), '/help'), null)).status).toBe(401);
-    expect((await deliver(message(newChatId(), '/help'), 'wrong')).status).toBe(401);
-    expect((await deliver(message(newChatId(), '/help'))).status).toBe(200);
+    expect((await deliver(message(newChatId(), '/start'), null)).status).toBe(401);
+    expect((await deliver(message(newChatId(), '/start'), 'wrong')).status).toBe(401);
+    expect((await deliver(message(newChatId(), '/start'))).status).toBe(200);
     expect(tg.calls).toHaveLength(1);
   });
 
   it('processes a redelivered update once (FR-53)', async () => {
-    const update = message(newChatId(), '/help');
+    const update = message(newChatId(), '/start');
     await deliver(update);
     await deliver(update);
     expect(sent()).toEqual([TEXT.unlinked]);
   });
 
   it('answers 500 and forgets the update when handling fails, so a redelivery works', async () => {
-    const update = message(newChatId(), '/help');
+    const update = message(newChatId(), '/start');
     tg.failNext = true;
     expect((await deliver(update)).status).toBe(500);
     expect((await deliver(update)).status).toBe(200);
     expect(sent()).toEqual([TEXT.unlinked, TEXT.unlinked]);
+  });
+
+  it('acknowledges a permanent Telegram refusal instead of retrying it', async () => {
+    const update = message(newChatId(), '/start');
+    tg.failures.push({ status: 403, description: 'Forbidden: bot was blocked by the user' });
+    expect((await deliver(update)).status).toBe(200);
+    expect((await deliver(update)).status).toBe(200);
+    expect(sent()).toEqual([TEXT.unlinked]);
   });
 
   it('acknowledges an update it cannot read', async () => {
@@ -65,12 +73,14 @@ describe('webhook', () => {
 });
 
 describe('unlinked chats (FR-42)', () => {
-  it('get only the guard message', async () => {
+  it('get answers to /start and /link only', async () => {
     const chatId = newChatId();
     await deliver(message(chatId, '/next'));
     await deliver(message(chatId, 'hola'));
+    await deliver(message(chatId, '/help'));
+    await deliver(message(chatId, '/start'));
     await deliver(message(chatId, '/link'));
-    expect(sent()).toEqual([TEXT.unlinked, TEXT.unlinked, TEXT.linkUsage]);
+    expect(sent()).toEqual([TEXT.unlinked, TEXT.linkUsage]);
   });
 
   it('cannot use buttons, even validly signed ones', async () => {
@@ -78,13 +88,26 @@ describe('unlinked chats (FR-42)', () => {
     const chatId = newChatId();
     await deliver(press(chatId, await signCallback(SECRET, chatId, 'w', episodeIds[1])));
     expect(tg.calls.map((c) => [c.method, c.body.text])).toEqual([
-      ['answerCallbackQuery', TEXT.unlinked],
+      ['answerCallbackQuery', undefined],
     ]);
   });
 
-  it('groups are refused', async () => {
-    await deliver(message(-newChatId(), '/link ABCDEFGH', 'group'));
-    expect(sent()).toEqual([TEXT.privateOnly]);
+  it('groups get no answer and are never linked', async () => {
+    const { cookie } = await signedInUser();
+    const { code } = await linkCode(cookie);
+    await deliver(message(-newChatId(), `/link ${code}`, 'group'));
+    await deliver(message(-newChatId(), '/start', 'supergroup'));
+    expect(sent()).toEqual([]);
+    const chatId = newChatId();
+    await deliver(message(chatId, `/link ${code}`));
+    expect(sent()).toEqual([TEXT.linked]);
+  });
+
+  it('a button press without its message is only acknowledged', async () => {
+    await deliver({ update_id: Date.now(), callback_query: { id: 'x', data: 'v1:w:1:AAAAAAAA' } });
+    expect(tg.calls.map((c) => [c.method, c.body.text])).toEqual([
+      ['answerCallbackQuery', undefined],
+    ]);
   });
 });
 
@@ -146,7 +169,7 @@ describe('linking', () => {
     const { code } = await linkCode(b.cookie);
     await deliver(message(second, `/link ${code}`));
     expect(sent().at(-1)).toBe(TEXT.chatTaken);
-    await deliver(message(first, '/help'));
+    await deliver(message(first, '/start'));
     expect(sent().at(-1)).toBe(TEXT.unlinked);
   });
 
@@ -168,8 +191,42 @@ describe('linking', () => {
     c.cookie = cookie;
     expect((await c.call('/telegram/link', { method: 'DELETE' })).status).toBe(204);
     expect((await c.call('/telegram/link', { method: 'DELETE' })).status).toBe(204);
-    await deliver(message(chatId, '/help'));
+    await deliver(message(chatId, '/start'));
     expect(sent().at(-1)).toBe(TEXT.unlinked);
+  });
+
+  it('answers "linked" when Telegram redelivers a /link whose reply failed', async () => {
+    const { cookie } = await signedInUser();
+    const { code } = await linkCode(cookie);
+    const chatId = newChatId();
+    const update = message(chatId, `/link ${code}`);
+    tg.calls.length = 0;
+    tg.failNext = true;
+    expect((await deliver(update)).status).toBe(500);
+    expect((await deliver(update)).status).toBe(200);
+    expect(sent()).toEqual([TEXT.linked, TEXT.linked]);
+  });
+
+  it('does not use up a code when the chat belongs to another User', async () => {
+    const a = await signedInUser('A');
+    const b = await signedInUser('B');
+    const chatA = await linkedChat(a.cookie);
+    const { code } = await linkCode(b.cookie);
+    await deliver(message(chatA, `/link ${code}`));
+    const chatB = newChatId();
+    await deliver(message(chatB, `/link ${code}`));
+    expect(sent().slice(-2)).toEqual([TEXT.chatTaken, TEXT.linked]);
+  });
+
+  it('limits link codes per User', async () => {
+    const { cookie } = await signedInUser();
+    const c = client();
+    c.cookie = cookie;
+    const statuses = [];
+    for (let i = 0; i < 11; i++)
+      statuses.push((await c.call('/telegram/link-code', { body: {} })).status);
+    expect(statuses.slice(0, 10).every((s) => s === 200)).toBe(true);
+    expect(statuses[10]).toBe(429);
   });
 
   it('needs a session and a same-origin request', async () => {
