@@ -15,15 +15,15 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Monorepo: pnpm workspaces (`apps/worker`, `apps/web`, `packages/shared`), TS strict, ESLint, Prettier.
 - [x] `wrangler.toml` with `staging`/`production` environments; the Worker also serves the PWA as static assets (ADR 0005).
 - [x] Owner: Cloudflare account and D1 databases `tet-staging` / `tet-production` (ids in `wrangler.toml`).
-- [ ] Owner: account API token (Workers Scripts edit + D1 edit, no IP filter), stored as secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` on the GitHub environment `staging`; `DEPLOY_ENABLED=true` as a **repository** variable (a job-level `if` cannot see environment variables). On the public repository (ADR 0006) the secrets were re-created on 2026-12-12; `DEPLOY_ENABLED` is created once the two pinning items below are done.
+- [x] Owner: account API token (Workers Scripts edit + D1 edit, no IP filter), stored as secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` on the GitHub environment `staging`; `DEPLOY_ENABLED=true` as a **repository** variable (a job-level `if` cannot see environment variables). On the public repository (ADR 0006) the secrets were re-created on 2026-12-12; `DEPLOY_ENABLED` was created on 2026-12-13, after the two pinning items below.
 - [x] Drizzle schema + first migration (users, passkeys, recovery_codes, sessions, shows, episodes, tracked_shows, watch_states, applied_ops, job_state).
 - [x] Pin the CI's third-party actions by commit SHA and add `.github/dependabot.yml` for version updates, before the deploy is re-enabled: on a public repository a moved action tag would otherwise run with the Cloudflare token. `pnpm lint` rejects unpinned actions (`scripts/check-action-pins.mjs`, tested in `pnpm test`).
-- [ ] Once the pinning is on `main`, enable the repository setting that requires actions pinned to a full commit SHA, so GitHub refuses unpinned actions too, and restrict allowed actions to GitHub's own and `pnpm/action-setup`; then check that CodeQL default setup still runs, and expect a Dependabot bump to an action outside that list to fail CI until the list is widened. What stays unpinned: pnpm itself, downloaded by `pnpm/action-setup` at the version in `packageManager`, and CodeQL default setup, whose actions GitHub manages.
+- [x] Once the pinning is on `main`, enable the repository setting that requires actions pinned to a full commit SHA, so GitHub refuses unpinned actions too, and restrict allowed actions to GitHub's own and `pnpm/action-setup`; then check that CodeQL default setup still runs, and expect a Dependabot bump to an action outside that list to fail CI until the list is widened. What stays unpinned: pnpm itself, downloaded by `pnpm/action-setup` at the version in `packageManager`, and CodeQL default setup, whose actions GitHub manages.
 - [x] Protect `main` on GitHub: the public repository's ruleset "Protect main" blocks deletion and force pushes and requires a pull request with the CI job `check` passing (ADR 0006). The `staging` environment deploys only from `main`.
 - [x] Vitest with `@cloudflare/vitest-plugin` (successor of `vitest-pool-workers`); GitHub Actions: lint, format, typecheck, test, build; deploy to staging on `main` once enabled.
 - [x] `UserId` branded type + repository base that requires it; isolation test harness (Users A/B fixture); ESLint forbids importing the minter or casting to `UserId` outside `src/security/**`, and type-aware rules block `any` values from reaching it.
 - [x] First staging deploy: migration `0000_init` applied to `tet-staging`, Worker and PWA published, `GET /api/health` returns `{"status":"ok"}` (2026-12-12).
-- **Exit**: empty Hono app and PWA shell deployed to staging; CI green. Met on 2026-12-12 in the archived repository; on the public repository the staging deploy stays off until `DEPLOY_ENABLED` is created (secrets item above).
+- **Exit**: empty Hono app and PWA shell deployed to staging; CI green. Met on 2026-12-12 in the archived repository; on the public repository the staging deploy runs since 2026-12-13, when `DEPLOY_ENABLED` was created.
 
 ## Phase 1 — MVP: track, mark, alert via Telegram (≈ 2–3 weeks)
 
@@ -47,9 +47,10 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] `vite-plugin-pwa`: manifest, icons, offline read-only cache.
 
 ### 1d. Telegram
-- [ ] Bot created with BotFather; webhook with secret token; `telegram_updates` dedupe.
-- [ ] Link flow (one-time code, `/link`, deep link); unlinked-chat guard; unlink in Ajustes.
-- [ ] Callback data HMAC; `✅ Visto` / `↩️ Desmarcar` editing the message.
+- [ ] Owner: bot created with BotFather; secrets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`; `scripts/telegram-webhook.mjs` run per environment.
+- [x] Webhook with secret token; `telegram_updates` dedupe.
+- [x] Link flow (one-time code, `/link`, deep link); unlinked-chat guard; unlink in Ajustes.
+- [x] Callback data HMAC; `✅ Visto` / `↩️ Desmarcar` editing the message.
 - [ ] Commands: `/next`, `/backlog`, `/upcoming`, `/search`, `/shows`, `/help`.
 
 ### 1e. Scheduler & alerts

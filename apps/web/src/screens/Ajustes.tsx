@@ -9,11 +9,12 @@ import { useSnackbar } from '../components/Snackbar';
 import { LoadError, Loading } from '../components/States';
 import { dateLabel } from '../lib/format';
 import { NotificationSettings, TimeZoneField } from './SettingsForms';
+import { TelegramSettings } from './TelegramSettings';
 
 /**
  * Ajustes (design §3.5): account (name, time zone, recovery codes left,
- * passkeys), notifications (Quiet Hours, Weekly Digest) and sign out.
- * Telegram, Trakt and data groups arrive with their phases.
+ * passkeys), notifications (Quiet Hours, Weekly Digest), Telegram (link
+ * / unlink) and sign out. Trakt and data groups arrive with their phases.
  */
 export function Ajustes() {
   const me = useMe();
@@ -78,6 +79,13 @@ export function Ajustes() {
             me={me.data}
           />
         )}
+      </section>
+
+      <section className="group" aria-labelledby="telegram">
+        <h2 id="telegram" className="section-title">
+          Telegram
+        </h2>
+        <TelegramSettings />
       </section>
 
       <section className="group" aria-labelledby="passkeys">

@@ -15,6 +15,7 @@ import type {
   Me,
   PasskeySummary,
   SettingsPatch,
+  TelegramLink,
   SearchResult,
   ShowDetail,
   TrackedShowSummary,
@@ -32,6 +33,7 @@ export const keys = {
   passkeys: ['passkeys'] as const,
   mark: ['mark'] as const,
   settings: ['settings'] as const,
+  telegram: ['telegram'] as const,
 };
 
 /** The signed-in User; a 401 means "show the sign-in screen". */
@@ -220,6 +222,20 @@ export function useUpdateSettings() {
         void qc.invalidateQueries({ queryKey: keys.me });
       }
     },
+  });
+}
+
+export const useTelegramLink = () =>
+  useQuery({
+    queryKey: keys.telegram,
+    queryFn: ({ signal }) => api<TelegramLink>('/telegram/link', { signal }),
+  });
+
+export function useUnlinkTelegram() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api('/telegram/link', { method: 'DELETE' }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.telegram }),
   });
 }
 

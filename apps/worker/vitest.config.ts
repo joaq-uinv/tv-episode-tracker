@@ -14,6 +14,8 @@ export default defineConfig(async () => {
           bindings: {
             TEST_MIGRATIONS: migrations,
             BOOTSTRAP_TOKEN: 'test-bootstrap-token-0123456789abcdef',
+            TELEGRAM_BOT_TOKEN: '123456:test-bot-token',
+            TELEGRAM_WEBHOOK_SECRET: 'test-webhook-secret-0123456789abcdef',
           },
         },
       }),

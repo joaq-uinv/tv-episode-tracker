@@ -6,6 +6,8 @@ import {
   passkeys,
   recoveryCodes,
   sessions,
+  telegramLinkCodes,
+  telegramLinks,
   trackedShows,
   users,
   watchStates,
@@ -38,6 +40,11 @@ async function snapshotB({ db, b }: TwoUsers) {
     recoveryCodes: await db.select().from(recoveryCodes).where(eq(recoveryCodes.userId, b)),
     sessions: await db.select().from(sessions).where(eq(sessions.userId, b)),
     user: await db.select().from(users).where(eq(users.id, b)),
+    telegramLinks: await db.select().from(telegramLinks).where(eq(telegramLinks.userId, b)),
+    telegramLinkCodes: await db
+      .select()
+      .from(telegramLinkCodes)
+      .where(eq(telegramLinkCodes.userId, b)),
   };
 }
 
@@ -155,6 +162,27 @@ const cases: IsolationCase[] = [
     },
   },
   {
+    covers: 'telegram.link',
+    name: 'does not report B’s Linked Chat',
+    async run({ repos, a }) {
+      expect(await repos.telegram.link(a)).toBeUndefined();
+    },
+  },
+  {
+    covers: 'telegram.replaceLinkCode',
+    name: 'voids only A’s own codes',
+    async run({ repos, a }) {
+      await repos.telegram.replaceLinkCode(a, `a-${a}`, 9e15, 1);
+    },
+  },
+  {
+    covers: 'telegram.unlink',
+    name: 'does not unlink B’s chat',
+    async run({ repos, a }) {
+      await repos.telegram.unlink(a);
+    },
+  },
+  {
     covers: 'users.unusedRecoveryCodes',
     name: 'does not count B’s recovery codes',
     async run({ repos, a }) {
@@ -243,6 +271,18 @@ const httpCases: { name: string; run: (ctx: TwoUsers, cookie: string) => Promise
         body: { timeZone: 'UTC' },
       });
       expect(await ok.json()).toMatchObject({ displayName: 'A', timeZone: 'UTC' });
+    },
+  },
+  {
+    name: 'Telegram: A sees, replaces and unlinks only A’s own link',
+    async run(_ctx, cookie) {
+      expect(await (await client().call('/telegram/link', { cookie })).json()).toMatchObject({
+        linked: false,
+      });
+      expect((await client().call('/telegram/link-code', { cookie, body: {} })).status).toBe(200);
+      expect((await client().call('/telegram/link', { cookie, method: 'DELETE' })).status).toBe(
+        204,
+      );
     },
   },
   {

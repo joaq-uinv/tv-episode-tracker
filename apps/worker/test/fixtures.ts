@@ -1,6 +1,14 @@
 import { env } from 'cloudflare:workers';
 import { createDb, type Db } from '../src/db/client';
-import { episodes, passkeys, recoveryCodes, shows, users } from '../src/db/schema';
+import {
+  episodes,
+  passkeys,
+  recoveryCodes,
+  shows,
+  telegramLinkCodes,
+  telegramLinks,
+  users,
+} from '../src/db/schema';
 import { createRepositories, type Repositories, type UserId } from '../src/repositories';
 import { mintUserId } from '../src/security/mintUserId';
 import { createSession, SESSION_COOKIE } from '../src/security/sessions';
@@ -86,6 +94,8 @@ export async function seedTwoUsers(): Promise<TwoUsers> {
     })),
   );
   await db.insert(recoveryCodes).values({ userId: b, codeHash: `hash-${b}` });
+  await db.insert(telegramLinks).values({ userId: b, chatId: 5_000_000_000 + nextTvmazeId() });
+  await db.insert(telegramLinkCodes).values({ codeHash: `tg-${b}`, userId: b, expiresAt: 9e15 });
   return { db, repos, a, b, showId, episodeIds, bPasskeyIds };
 }
 

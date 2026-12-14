@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SearchResult, ShowDetail } from '../api/types';
@@ -158,5 +158,62 @@ describe('Agregar sheet', () => {
     await screen.findByLabelText('Capítulo');
     await user.click(screen.getAllByRole('button', { name: 'Agregar' }).at(-1)!);
     expect(await screen.findByText(/La serie quedó agregada/)).toBeTruthy();
+  });
+});
+
+describe('Ajustes → Telegram', () => {
+  function server(linked: { value: boolean }) {
+    return ({ method, path }: Call) => {
+      if (path === '/me') return ME;
+      if (path === '/auth/passkeys') return { status: 200, body: { passkeys: [] } };
+      if (path === '/telegram/link' && method === 'GET') {
+        return {
+          status: 200,
+          body: {
+            available: true,
+            linked: linked.value,
+            linkedAt: linked.value ? Date.now() : null,
+          },
+        };
+      }
+      if (path === '/telegram/link-code') {
+        return {
+          status: 200,
+          body: {
+            code: '4F2K9QXA',
+            expiresAt: Date.now() + 600_000,
+            botUsername: 'episodios_bot',
+            deepLink: 'https://t.me/episodios_bot?start=4F2K9QXA',
+          },
+        };
+      }
+      if (path === '/telegram/link' && method === 'DELETE') {
+        linked.value = false;
+        return { status: 204 };
+      }
+      return undefined;
+    };
+  }
+
+  it('shows a one-time code with the deep link', async () => {
+    renderApp('/ajustes', server({ value: false }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Vincular' }));
+    expect(await screen.findByText('4F2K 9QXA')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Abrir Telegram' }).getAttribute('href')).toBe(
+      'https://t.me/episodios_bot?start=4F2K9QXA',
+    );
+    expect(screen.getByText(/Vence en 10 minutos/)).toBeTruthy();
+  });
+
+  it('unlinks after confirming', async () => {
+    const linked = { value: true };
+    const { calls } = renderApp('/ajustes', server(linked));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Desvincular' }));
+    const sheet = await screen.findByRole('dialog', { name: '¿Desvincular Telegram?' });
+    await user.click(within(sheet).getByRole('button', { name: 'Desvincular' }));
+    expect(await screen.findByRole('button', { name: 'Vincular' })).toBeTruthy();
+    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/telegram/link')).toBe(true);
   });
 });

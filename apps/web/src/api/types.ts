@@ -84,6 +84,20 @@ export interface WatchOp {
   changedAt: number;
 }
 
+export interface TelegramLink {
+  /** False until the Owner sets the bot's secrets. */
+  available: boolean;
+  linked: boolean;
+  linkedAt: number | null;
+}
+
+export interface TelegramLinkCode {
+  code: string;
+  expiresAt: number;
+  botUsername: string | null;
+  deepLink: string | null;
+}
+
 export interface PasskeySummary {
   id: string;
   nickname: string | null;
