@@ -296,6 +296,18 @@ describe('buttons (FR-51, architecture §5.4)', () => {
     expect(rows.filter((r) => r.episodeId === episodeIds[1])).toHaveLength(1);
   });
 
+  it('retries the edit when Telegram redelivers a press whose edit failed', async () => {
+    const { episodeIds, chatId } = await setup();
+    const update = press(chatId, await signCallback(SECRET, chatId, 'w', episodeIds[1]));
+    tg.failures.push(null, { status: 502, description: 'Bad Gateway' });
+    expect((await deliver(update)).status).toBe(500);
+    tg.failures.push({ status: 400, description: 'Bad Request: query is too old' });
+    expect((await deliver(update)).status).toBe(200);
+    const edits = tg.calls.filter((c) => c.method === 'editMessageText');
+    expect(edits).toHaveLength(2);
+    expect(JSON.stringify(edits[1]!.body.reply_markup)).toContain('↩️ Desmarcar');
+  });
+
   it('refuses forged buttons and buttons signed for another chat', async () => {
     const { b, episodeIds, chatId } = await setup();
     const other = newChatId();

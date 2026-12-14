@@ -10,8 +10,8 @@ export interface SentCall {
 export function fakeTelegram() {
   const state = {
     calls: [] as SentCall[],
-    /** Answers for the next calls, in order: an HTTP status and description. */
-    failures: [] as { status: number; description: string }[],
+    /** Answers for the next calls, in order: an HTTP status and description, or null for success. */
+    failures: [] as ({ status: number; description: string } | null)[],
     /** Shorthand: the next call answers 500. */
     set failNext(on: boolean) {
       if (on) state.failures.push({ status: 500, description: 'boom' });
@@ -58,7 +58,12 @@ export const message = (chatId: number, text: string, type = 'private') => ({
   message: { message_id: 1, chat: { id: chatId, type }, text },
 });
 
-export const press = (chatId: number, data: string, id = crypto.randomUUID()) => ({
-  update_id: nextUpdateId(),
+export const press = (
+  chatId: number,
+  data: string,
+  id = crypto.randomUUID(),
+  updateId = nextUpdateId(),
+) => ({
+  update_id: updateId,
   callback_query: { id, data, message: { message_id: 77, chat: { id: chatId, type: 'private' } } },
 });
