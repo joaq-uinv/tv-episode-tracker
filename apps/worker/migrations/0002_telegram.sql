@@ -3,6 +3,7 @@ CREATE TABLE `telegram_link_codes` (
 	`user_id` text NOT NULL,
 	`expires_at` integer NOT NULL,
 	`used_at` integer,
+	`used_by_chat` integer,
 	FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint

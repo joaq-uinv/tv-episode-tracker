@@ -73,14 +73,15 @@ export async function redeemLinkCode(
   const [used] = await db.$client.batch<{ user_id: string }>([
     db.$client
       .prepare(
-        `update telegram_link_codes set used_at = ?1
+        `update telegram_link_codes set used_at = ?1, used_by_chat = ?3
          where code_hash = ?2 and used_at is null and expires_at > ?1 returning user_id`,
       )
-      .bind(now, codeHash),
+      .bind(now, codeHash, chatId),
     db.$client
       .prepare(
         `insert into telegram_links (user_id, chat_id, linked_at)
-         select user_id, ?3, ?1 from telegram_link_codes where code_hash = ?2 and used_at = ?1
+         select user_id, ?3, ?1 from telegram_link_codes
+         where code_hash = ?2 and used_at = ?1 and used_by_chat = ?3
          on conflict (user_id) do update set chat_id = excluded.chat_id, linked_at = excluded.linked_at`,
       )
       .bind(now, codeHash, chatId),

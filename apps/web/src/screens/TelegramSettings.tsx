@@ -40,11 +40,13 @@ export function TelegramSettings() {
       const t = Date.now();
       setNow(t);
       // Stops once the code expires (the Vincular button comes back).
-      if (t >= code.expiresAt) setCode(null);
-      else void qc.invalidateQueries({ queryKey: keys.telegram });
+      if (t >= code.expiresAt) {
+        setCode(null);
+        snack({ text: 'El código venció. Generá otro para vincular.' });
+      } else void qc.invalidateQueries({ queryKey: keys.telegram });
     }, 5000);
     return () => clearInterval(timer);
-  }, [code, qc]);
+  }, [code, qc, snack]);
   useEffect(() => {
     if (code && link.data?.linked) {
       setCode(null);
@@ -52,7 +54,8 @@ export function TelegramSettings() {
     }
   }, [code, link.data?.linked, snack]);
 
-  if (link.isError) {
+  // A failed background refetch keeps showing the last known state.
+  if (!link.data && link.isError) {
     return (
       <button type="button" className="button" onClick={() => void link.refetch()}>
         Reintentar

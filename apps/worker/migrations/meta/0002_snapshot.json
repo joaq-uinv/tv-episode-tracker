@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "2214161b-9013-41b0-b8d8-ed1142b03601",
+  "id": "8f0bfe59-0b47-4981-817e-597de53f3d25",
   "prevId": "ead44bf6-9fa9-409d-8bf1-450cc9d6bf98",
   "tables": {
     "applied_ops": {
@@ -640,6 +640,13 @@
         },
         "used_at": {
           "name": "used_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "used_by_chat": {
+          "name": "used_by_chat",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,

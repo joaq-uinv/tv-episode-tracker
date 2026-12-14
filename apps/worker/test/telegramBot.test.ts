@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db/client';
 import { telegramLinkCodes, telegramLinks, watchStates } from '../src/db/schema';
 import { createRepositories } from '../src/repositories';
-import { signCallback } from '../src/security/telegram';
+import { redeemLinkCode, signCallback } from '../src/security/telegram';
 import { TEXT } from '../src/services/bot/messages';
 import { seedTwoUsers, signedInUser } from './fixtures';
 import { client } from './http';
@@ -148,6 +148,22 @@ describe('linking', () => {
     await deliver(message(chatId, `/link ${current.code}`));
     await deliver(message(newChatId(), `/link ${current.code}`));
     expect(sent()).toEqual([TEXT.linkInvalid, TEXT.linked, TEXT.linkInvalid]);
+  });
+
+  it('links only the winning chat when two chats use a code in the same millisecond', async () => {
+    const { cookie, userId } = await signedInUser();
+    const { code } = await linkCode(cookie);
+    const [first, second] = [newChatId(), newChatId()];
+    const now = Date.now();
+    const results = await Promise.all([
+      redeemLinkCode(db, code, first, now),
+      redeemLinkCode(db, code, second, now),
+    ]);
+    expect(results.filter((r) => r === 'linked')).toHaveLength(1);
+    const winner = results[0] === 'linked' ? first : second;
+    expect(await db.select().from(telegramLinks).where(eq(telegramLinks.userId, userId))).toEqual([
+      expect.objectContaining({ chatId: winner }),
+    ]);
   });
 
   it('refuses an expired code', async () => {

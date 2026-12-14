@@ -139,7 +139,8 @@ async function onCallback(query: NonNullable<Update['callback_query']>, deps: De
     await deps.telegram.answerCallback(query.id, TEXT.notTracked);
     return;
   }
+  // Answer first: the button stops spinning even if the edit then fails.
+  await deps.telegram.answerCallback(query.id, watched ? `Visto ${episodeCode(ep)}` : 'Desmarcado');
   const next = await episodeMessage(ep, watched, chatId, deps.secret);
   await deps.telegram.editMessage(chatId, message.message_id, next.text, next.keyboard);
-  await deps.telegram.answerCallback(query.id, watched ? `Visto ${episodeCode(ep)}` : 'Desmarcado');
 }

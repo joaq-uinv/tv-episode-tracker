@@ -143,6 +143,8 @@ export const telegramLinkCodes = sqliteTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     expiresAt: integer('expires_at').notNull(),
     usedAt: integer('used_at'),
+    /** The chat that used the code: the link is written for that chat only. */
+    usedByChat: integer('used_by_chat'),
   },
   (t) => [
     index('telegram_link_codes_user_idx').on(t.userId),
