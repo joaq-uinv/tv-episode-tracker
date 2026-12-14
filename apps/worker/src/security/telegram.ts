@@ -91,9 +91,56 @@ export async function redeemLinkCode(
 
 // --- Callback data (architecture §5.4) ---------------------------------------
 
-/** Button actions. Each signs `chat:action:id`, so a forwarded button fails elsewhere. */
-export const CALLBACK_ACTIONS = ['w', 'u'] as const;
-export type CallbackAction = (typeof CALLBACK_ACTIONS)[number];
+/** Show Status codes in callback actions: w Viendo, q Quiero ver, p Pausada, d Abandonada. */
+export const STATUS_CODES = {
+  w: 'watching',
+  q: 'plan_to_watch',
+  p: 'paused',
+  d: 'dropped',
+} as const;
+export type StatusCode = keyof typeof STATUS_CODES;
+type WithStatus<P extends string> = `${P}${StatusCode}`;
+
+/**
+ * Button actions (architecture §9). Each signs `chat:action:id`, so a
+ * forwarded button fails elsewhere. The id is an Episode id, a Show id or
+ * a page number (from 1), as each action says:
+ * - `w` / `u`: Watched / Unwatched from an Episode message (Episode id);
+ * - `nw`: Watched from the /next list, which is then redrawn (Episode id);
+ * - `ew` / `eu`: Watched / Unwatched in a season page, then redrawn (Episode id);
+ * - `v`: open the season page holding an Episode (Episode id);
+ * - `o`: open a Show (Show id);
+ * - `f`: the Show Status menu of /shows (always 1);
+ * - `p<status>`: a page of Tracked Shows with that Show Status (page);
+ * - `s<status>`: set a Show's Show Status from its Show view, then redrawn (Show id);
+ * - `a<status>`: add a /search result with that Show Status (Show id).
+ */
+const codes = Object.keys(STATUS_CODES) as StatusCode[];
+export const CALLBACK_ACTIONS = [
+  'w',
+  'u',
+  'nw',
+  'ew',
+  'eu',
+  'v',
+  'o',
+  'f',
+  ...codes.map((c): WithStatus<'p'> => `p${c}`),
+  ...codes.map((c): WithStatus<'s'> => `s${c}`),
+  ...codes.map((c): WithStatus<'a'> => `a${c}`),
+] as const;
+export type CallbackAction =
+  | 'w'
+  | 'u'
+  | 'nw'
+  | 'ew'
+  | 'eu'
+  | 'v'
+  | 'o'
+  | 'f'
+  | WithStatus<'p'>
+  | WithStatus<'s'>
+  | WithStatus<'a'>;
 
 const keys = new Map<string, Promise<CryptoKey>>();
 function callbackKey(secret: string) {
@@ -143,7 +190,7 @@ export async function verifyCallback(
   chatId: number,
   data: string,
 ): Promise<{ action: CallbackAction; id: number } | undefined> {
-  const match = /^v1:([a-z]):(\d{1,15}):([A-Za-z0-9_-]{8})$/.exec(data);
+  const match = /^v1:([a-z]{1,2}):(\d{1,15}):([A-Za-z0-9_-]{8})$/.exec(data);
   if (!match) return undefined;
   const [, action, idText, sig] = match;
   if (!(CALLBACK_ACTIONS as readonly string[]).includes(action!)) return undefined;

@@ -1,0 +1,463 @@
+import type { ShowStatus } from '@tet/shared';
+import { and, eq } from 'drizzle-orm';
+import { env } from 'cloudflare:workers';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDb } from '../src/db/client';
+import { episodes, shows, trackedShows, users, watchStates } from '../src/db/schema';
+import { createRepositories, type UserId } from '../src/repositories';
+import { signCallback } from '../src/security/telegram';
+import { TEXT } from '../src/services/bot/messages';
+import { SEASON_PAGE_SIZE, SHOWS_PAGE_SIZE } from '../src/services/bot/views';
+import { seedTwoUsers, signedInUser } from './fixtures';
+import { client } from './http';
+import { deliver, fakeTelegram, message, newChatId, press, type SentCall } from './telegram';
+import { fakeTvmaze, tvEpisode, tvShow, type FakeTvmaze } from './tvmaze';
+
+const db = createDb(env.DB);
+const repos = createRepositories(db);
+const SECRET = env.TELEGRAM_WEBHOOK_SECRET!;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+let tg: ReturnType<typeof fakeTelegram>;
+let tv: FakeTvmaze;
+beforeEach(() => {
+  tv = fakeTvmaze();
+  const tvmaze = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  tg = fakeTelegram((input) => tvmaze(input));
+});
+afterEach(() => vi.restoreAllMocks());
+
+interface Button {
+  text: string;
+  callback_data: string;
+}
+const drawn = () =>
+  tg.calls.filter((c) => c.method === 'sendMessage' || c.method === 'editMessageText');
+const last = (): SentCall => drawn().at(-1)!;
+const buttons = (call = last()) =>
+  (call.body.reply_markup as { inline_keyboard: Button[][] } | undefined)?.inline_keyboard.flat() ??
+  [];
+function buttonFor(label: string | RegExp, call = last()): Button {
+  const found = buttons(call).find((b) =>
+    typeof label === 'string' ? b.text.includes(label) : label.test(b.text),
+  );
+  if (!found) throw new Error(`no button ${String(label)} in ${JSON.stringify(buttons(call))}`);
+  return found;
+}
+const answers = () =>
+  tg.calls.filter((c) => c.method === 'answerCallbackQuery').map((c) => c.body.text);
+
+/** A signed-in User with a Linked Chat. */
+async function linkedUser() {
+  const { userId, cookie } = await signedInUser();
+  const c = client();
+  c.cookie = cookie;
+  const res = await c.call('/telegram/link-code', { body: {} });
+  const { code } = await res.json<{ code: string }>();
+  const chatId = newChatId();
+  await deliver(message(chatId, `/link ${code}`));
+  tg.calls.length = 0;
+  return { userId, chatId };
+}
+
+let tvmazeSeq = 900_000_000;
+interface EpisodeSeed {
+  season?: number;
+  number: number;
+  airedAt: number;
+  name?: string;
+  isSpecial?: boolean;
+}
+/** A Show already in the Catalog (no TVmaze fetch), tracked by `userId` with `status`. */
+async function seedShow(
+  userId: UserId | null,
+  name: string,
+  status: ShowStatus,
+  eps: EpisodeSeed[],
+) {
+  const [show] = await db
+    .insert(shows)
+    .values({ tvmazeId: ++tvmazeSeq, name, refreshedAt: 1 })
+    .returning({ id: shows.id });
+  const ids: number[] = [];
+  // D1 caps bound variables per statement: insert a few rows at a time.
+  for (let i = 0; i < eps.length; i += 8) {
+    const rows = await db
+      .insert(episodes)
+      .values(
+        eps.slice(i, i + 8).map((e) => ({
+          showId: show!.id,
+          tvmazeId: ++tvmazeSeq,
+          season: e.season ?? 1,
+          number: e.number,
+          name: e.name ?? null,
+          airPrecision: 'exact' as const,
+          airedAt: e.airedAt,
+          isSpecial: e.isSpecial ?? false,
+        })),
+      )
+      .returning({ id: episodes.id });
+    ids.push(...rows.map((r) => r.id));
+  }
+  if (userId) await repos.trackedShows.upsert(userId, show!.id, status, 1);
+  return { showId: show!.id, episodeIds: ids };
+}
+
+async function send(chatId: number, text: string) {
+  const res = await deliver(message(chatId, text));
+  expect(res.status).toBe(200);
+  return last();
+}
+async function tap(chatId: number, b: Button) {
+  const res = await deliver(press(chatId, b.callback_data));
+  expect(res.status).toBe(200);
+  return last();
+}
+const watchedOf = async (userId: UserId, episodeId: number) =>
+  (
+    await db
+      .select()
+      .from(watchStates)
+      .where(and(eq(watchStates.userId, userId), eq(watchStates.episodeId, episodeId)))
+  )[0]?.watched ?? false;
+
+describe('/help', () => {
+  it('lists the commands, for /help, /start and any other text', async () => {
+    const { chatId } = await linkedUser();
+    for (const text of ['/help', '/start', 'hola', '/nada']) {
+      expect((await send(chatId, text)).body.text).toBe(TEXT.help);
+    }
+    expect(TEXT.help).toContain('/next');
+    expect(TEXT.help).toContain('/search');
+  });
+});
+
+describe('/next', () => {
+  it('shows the Next Episode of each Watching show, and ✅ marks it and redraws', async () => {
+    const { userId, chatId } = await linkedUser();
+    const now = Date.now();
+    const faro = await seedShow(userId, 'El Faro', 'watching', [
+      { number: 1, airedAt: now - 3 * DAY, name: 'Piloto' },
+      { number: 2, airedAt: now - 2 * DAY, name: 'Marea' },
+    ]);
+    await seedShow(userId, 'Planeada', 'plan_to_watch', [{ number: 1, airedAt: now - DAY }]);
+    const call = await send(chatId, '/next');
+    expect(call.body.text).toContain('El Faro · S01E01 · "Piloto"');
+    expect(call.body.text).not.toContain('Planeada');
+
+    const edited = await tap(chatId, buttonFor('El Faro S01E01'));
+    expect(edited.method).toBe('editMessageText');
+    expect(edited.body.text).toContain('S01E02 · "Marea"');
+    expect(await watchedOf(userId, faro.episodeIds[0]!)).toBe(true);
+    expect(answers().at(-1)).toBe('Visto S01E01');
+  });
+
+  it('says when nothing is pending', async () => {
+    const { chatId } = await linkedUser();
+    expect((await send(chatId, '/next')).body.text).toBe(TEXT.nextEmpty);
+  });
+
+  it('a redelivered press is applied once and still redraws', async () => {
+    const { userId, chatId } = await linkedUser();
+    const now = Date.now();
+    const s = await seedShow(userId, 'El Faro', 'watching', [
+      { number: 1, airedAt: now - 3 * DAY },
+      { number: 2, airedAt: now - 2 * DAY },
+    ]);
+    await send(chatId, '/next');
+    const update = press(chatId, buttonFor('S01E01').callback_data);
+    tg.failures.push(null, { status: 502, description: 'Bad Gateway' });
+    expect((await deliver(update)).status).toBe(500);
+    // Meanwhile the User unmarks it in the app: the redelivery must not mark it again.
+    await repos.watchStates.apply(userId, {
+      episodeId: s.episodeIds[0]!,
+      watched: false,
+      changedAt: Date.now(),
+      source: 'app',
+    });
+    // Later than the unmark: only the op id dedupe keeps the redelivery from winning.
+    await new Promise((r) => setTimeout(r, 5));
+    tg.failures.push({ status: 400, description: 'Bad Request: query is too old' });
+    expect((await deliver(update)).status).toBe(200);
+    expect(await watchedOf(userId, s.episodeIds[0]!)).toBe(false);
+    expect(last().method).toBe('editMessageText');
+  });
+});
+
+describe('/backlog and /upcoming', () => {
+  it('/backlog groups pending Episodes by Show, three each with a count', async () => {
+    const { userId, chatId } = await linkedUser();
+    const now = Date.now();
+    await seedShow(
+      userId,
+      'El Faro',
+      'watching',
+      [1, 2, 3, 4, 5].map((n) => ({ number: n, airedAt: now - (10 - n) * DAY })),
+    );
+    await seedShow(userId, 'Ciudad Norte', 'watching', [{ number: 1, airedAt: now - HOUR }]);
+    const text = String((await send(chatId, '/backlog')).body.text);
+    expect(text.indexOf('Ciudad Norte')).toBeLessThan(text.indexOf('El Faro'));
+    expect(text).toContain('El Faro · 5 pendientes');
+    expect(text).toContain('S01E03');
+    expect(text).not.toContain('S01E04');
+    expect(text).toContain('+2 más');
+    expect(text).toContain('Ciudad Norte · 1 pendiente\n');
+  });
+
+  it('/upcoming lists the next 14 days by day, in the User’s time zone', async () => {
+    const { userId, chatId } = await linkedUser();
+    await db
+      .update(users)
+      .set({ timeZone: 'America/Argentina/Buenos_Aires' })
+      .where(eq(users.id, userId));
+    const now = Date.now();
+    await seedShow(userId, 'El Faro', 'watching', [
+      { number: 1, airedAt: now + 2 * DAY },
+      { number: 2, airedAt: now + 20 * DAY },
+    ]);
+    const text = String((await send(chatId, '/upcoming')).body.text);
+    expect(text).toContain('El Faro S01E01');
+    expect(text).not.toContain('S01E02');
+    const at = new Date(now + 2 * DAY - 3 * HOUR);
+    const hhmm = `${String(at.getUTCHours()).padStart(2, '0')}:${String(at.getUTCMinutes()).padStart(2, '0')}`;
+    expect(text).toContain(`${hhmm} · El Faro`);
+  });
+
+  it('/upcoming falls back to UTC for a time zone the runtime does not know', async () => {
+    const { userId, chatId } = await linkedUser();
+    await db.update(users).set({ timeZone: 'Mars/Olympus' }).where(eq(users.id, userId));
+    await seedShow(userId, 'El Faro', 'watching', [{ number: 1, airedAt: Date.now() + DAY }]);
+    expect((await send(chatId, '/upcoming')).body.text).toContain('El Faro S01E01');
+  });
+
+  it('say when there is nothing', async () => {
+    const { chatId } = await linkedUser();
+    expect((await send(chatId, '/backlog')).body.text).toBe(TEXT.backlogEmpty);
+    expect((await send(chatId, '/upcoming')).body.text).toBe(TEXT.upcomingEmpty);
+  });
+
+  it('keep long lists under Telegram’s message limit', async () => {
+    const { userId, chatId } = await linkedUser();
+    const now = Date.now();
+    for (let i = 0; i < 14; i++) {
+      await seedShow(userId, `${'Una serie de nombre larguísimo '.repeat(6)}${i}`, 'watching', [
+        { number: 1, airedAt: now - DAY, name: 'Capítulo '.repeat(30) },
+        { number: 2, airedAt: now - DAY + 1, name: 'Capítulo '.repeat(30) },
+        { number: 3, airedAt: now - DAY + 2 },
+        { number: 4, airedAt: now - DAY + 3 },
+      ]);
+    }
+    const text = String((await send(chatId, '/backlog')).body.text);
+    expect(text.length).toBeLessThanOrEqual(4096);
+    expect(text).toContain('+2 series más en la app.');
+    const next = await send(chatId, '/next');
+    expect(String(next.body.text).length).toBeLessThanOrEqual(4096);
+    expect(buttons(next)).toHaveLength(14);
+  });
+});
+
+describe('/search', () => {
+  function catalogShow(name: string) {
+    const id = ++tvmazeSeq;
+    tv.shows.set(id, {
+      show: tvShow(id, name),
+      episodes: [tvEpisode(id * 10 + 1, 1, 1, -1, Date.now())],
+    });
+    tv.search.set(name.toLowerCase(), [id]);
+    return id;
+  }
+
+  it('lists results with add buttons; ➕ Viendo tracks the Show', async () => {
+    const { userId, chatId } = await linkedUser();
+    catalogShow('Severance');
+    const call = await send(chatId, '/search Severance');
+    expect(call.body.text).toContain('1. Severance');
+    await tap(chatId, buttonFor('1. ➕ Viendo', call));
+    const tracked = await db.select().from(trackedShows).where(eq(trackedShows.userId, userId));
+    expect(tracked).toEqual([expect.objectContaining({ status: 'watching' })]);
+    expect(answers().at(-1)).toBe('✓ Severance: Viendo');
+    // An old search button only adds: a tracked Show keeps its Show Status.
+    await tap(chatId, buttonFor('1. ⭐ Quiero ver', call));
+    expect(answers().at(-1)).toBe('Ya está en tus series: Viendo');
+    expect(
+      (await db.select().from(trackedShows).where(eq(trackedShows.userId, userId)))[0]?.status,
+    ).toBe('watching');
+  });
+
+  it('shows the title as typed, and answers when the Catalog fails while adding', async () => {
+    const { userId, chatId } = await linkedUser();
+    catalogShow('Severance');
+    const call = await send(chatId, '/search Severance');
+    expect(call.body.text).toContain('Resultados para "Severance"');
+    tv.status = 503;
+    const res = await deliver(press(chatId, buttonFor('1. ➕ Viendo', call).callback_data));
+    expect(res.status).toBe(200);
+    expect(answers().at(-1)).toBe(TEXT.tryAgain);
+    expect(await db.select().from(trackedShows).where(eq(trackedShows.userId, userId))).toEqual([]);
+  });
+
+  it('asks for a title, says when nothing matched, and survives a Catalog failure', async () => {
+    const { chatId } = await linkedUser();
+    expect((await send(chatId, '/search')).body.text).toBe(TEXT.searchUsage);
+    expect((await send(chatId, '/search x')).body.text).toBe(TEXT.searchUsage);
+    expect((await send(chatId, '/search nada parecido')).body.text).toBe(TEXT.searchEmpty);
+    tv.status = 503;
+    expect((await send(chatId, '/search otra cosa')).body.text).toBe(TEXT.searchFailed);
+  });
+
+  it('limits searches per chat', async () => {
+    const { chatId } = await linkedUser();
+    for (let i = 0; i < 10; i++) await send(chatId, `/search serie ${i}`);
+    expect((await send(chatId, '/search una más')).body.text).toBe(TEXT.tooManySearches);
+    expect(tv.calls).toHaveLength(10);
+  });
+});
+
+describe('/shows', () => {
+  it('goes from the status menu to a page, a Show, a season, and marks Episodes', async () => {
+    const { userId, chatId } = await linkedUser();
+    const now = Date.now();
+    const faro = await seedShow(userId, 'El Faro', 'watching', [
+      { season: 1, number: 1, airedAt: now - 3 * DAY, name: 'Piloto' },
+      { season: 1, number: 2, airedAt: now - 2 * DAY },
+      { season: 2, number: 1, airedAt: now + 3 * DAY },
+      { season: 0, number: 1, airedAt: now - DAY, isSpecial: true },
+    ]);
+    await seedShow(userId, 'Otra', 'paused', []);
+
+    const menu = await send(chatId, '/shows');
+    expect(buttons(menu).map((b) => b.text)).toEqual([
+      'Viendo (1)',
+      'Quiero ver (0)',
+      'Pausadas (1)',
+      'Abandonadas (0)',
+    ]);
+    const page = await tap(chatId, buttonFor('Viendo (1)'));
+    expect(page.body.text).toBe('Viendo (1)');
+    const show = await tap(chatId, buttonFor('El Faro · 2 sin ver', page));
+    expect(show.body.text).toContain('Estado: Viendo');
+    expect(show.body.text).toContain('Vistos: 0 de 2 emitidos');
+    expect(buttons(show).map((b) => b.text)).toEqual(
+      expect.arrayContaining(['• Viendo', 'T1', 'T2', 'Especiales', '↩️ Viendo']),
+    );
+
+    const season = await tap(chatId, buttonFor('T1', show));
+    expect(season.body.text).toContain('Temporada 1');
+    const marked = await tap(chatId, buttonFor('◻️ S01E01 Piloto', season));
+    expect(await watchedOf(userId, faro.episodeIds[0]!)).toBe(true);
+    expect(buttonFor('✅ S01E01', marked)).toBeTruthy();
+    await tap(chatId, buttonFor('✅ S01E01', marked));
+    expect(await watchedOf(userId, faro.episodeIds[0]!)).toBe(false);
+
+    const specials = await tap(chatId, buttonFor('Especiales', show));
+    expect(specials.body.text).toContain('Especiales');
+    expect(buttons(specials).map((b) => b.text)).toContain('◻️ Especial 1');
+
+    const paused = await tap(chatId, buttonFor('Pausada', show));
+    expect(paused.body.text).toContain('Estado: Pausada');
+    expect(answers().at(-1)).toBe('Pausada');
+    const back = await tap(chatId, buttonFor('↩️ Pausadas', paused));
+    expect(back.body.text).toBe('Pausadas (2)');
+    const statuses = await tap(chatId, buttonFor('↩️ Estados', back));
+    expect(buttons(statuses).map((b) => b.text)).toContain('Pausadas (2)');
+  });
+
+  it('pages Shows and long seasons', async () => {
+    const { userId, chatId } = await linkedUser();
+    const now = Date.now();
+    for (let i = 0; i < SHOWS_PAGE_SIZE + 1; i++) {
+      await seedShow(userId, `Serie ${String(i).padStart(2, '0')}`, 'dropped', []);
+    }
+    await send(chatId, '/shows');
+    const first = await tap(chatId, buttonFor('Abandonadas (9)'));
+    expect(first.body.text).toBe('Abandonadas (9) · página 1 de 2');
+    const second = await tap(chatId, buttonFor('Siguiente ▶️', first));
+    expect(buttons(second).map((b) => b.text)).toEqual(['Serie 08', '◀️ Anterior', '↩️ Estados']);
+
+    const long = await seedShow(
+      userId,
+      'Larga',
+      'watching',
+      Array.from({ length: SEASON_PAGE_SIZE + 3 }, (_, i) => ({
+        number: i + 1,
+        airedAt: now - DAY,
+      })),
+    );
+    await send(chatId, '/next');
+    const pageOne = await tap(chatId, {
+      text: '',
+      callback_data: await signCallback(SECRET, chatId, 'v', long.episodeIds[0]!),
+    });
+    expect(pageOne.body.text).toContain(`(1–${SEASON_PAGE_SIZE} de ${SEASON_PAGE_SIZE + 3})`);
+    const pageTwo = await tap(chatId, buttonFor('Siguiente ▶️', pageOne));
+    expect(pageTwo.body.text).toContain(`(${SEASON_PAGE_SIZE + 1}–${SEASON_PAGE_SIZE + 3} de`);
+    // Marking on page two redraws page two.
+    const marked = await tap(chatId, buttonFor('◻️ S01E12', pageTwo));
+    expect(marked.body.text).toContain(`(${SEASON_PAGE_SIZE + 1}–`);
+  });
+
+  it('answers when the Catalog fails while opening a Show it has not loaded yet', async () => {
+    const { chatId } = await linkedUser();
+    const [show] = await db
+      .insert(shows)
+      .values({ tvmazeId: ++tvmazeSeq, name: 'Sin cargar' })
+      .returning({ id: shows.id });
+    tv.status = 503;
+    const opened = await tap(chatId, {
+      text: '',
+      callback_data: await signCallback(SECRET, chatId, 'o', show!.id),
+    });
+    expect(opened.body.text).toBe(TEXT.tryAgain);
+  });
+
+  it('says when there are no Shows', async () => {
+    const { chatId } = await linkedUser();
+    expect((await send(chatId, '/shows')).body.text).toBe(TEXT.showsEmpty);
+  });
+});
+
+describe('isolation and forged buttons', () => {
+  it('shows only the pressing User’s own data', async () => {
+    const seed = await seedTwoUsers();
+    const { userId, chatId } = await linkedUser();
+    // B tracks El Faro as Watching with Episode 1 Watched; A (this User) does not track it.
+    const show = await tap(chatId, {
+      text: '',
+      callback_data: await signCallback(SECRET, chatId, 'o', seed.showId),
+    });
+    expect(show.body.text).toContain('No está en tus series.');
+    expect(show.body.text).not.toContain('Vistos: 1');
+    const season = await tap(chatId, buttonFor('T1', show));
+    expect(buttons(season).map((b) => b.text)).toEqual(
+      expect.arrayContaining(['◻️ S01E01', '◻️ S01E02']),
+    );
+    // Marking an Episode of a Show the User does not track changes nothing.
+    await tap(chatId, buttonFor('◻️ S01E01', season));
+    expect(answers().at(-1)).toBe(TEXT.notTracked);
+    expect(await watchedOf(userId, seed.episodeIds[0])).toBe(false);
+    expect(await watchedOf(seed.b, seed.episodeIds[0])).toBe(true);
+    // Setting a status tracks it for this User only.
+    await tap(chatId, buttonFor('Quiero ver', show));
+    expect(
+      (await db.select().from(trackedShows).where(eq(trackedShows.showId, seed.showId)))
+        .map((t) => `${t.userId === userId ? 'me' : 'b'}:${t.status}`)
+        .sort(),
+    ).toEqual(['b:watching', 'me:plan_to_watch']);
+  });
+
+  it('refuses new actions signed for another chat or with an unknown action', async () => {
+    const { chatId } = await linkedUser();
+    const other = newChatId();
+    for (const data of [
+      await signCallback(SECRET, other, 'o', 1),
+      await signCallback(SECRET, other, 'pw', 1),
+      'v1:zz:1:AAAAAAAA',
+      'v1:pww:1:AAAAAAAA',
+    ]) {
+      await tap(chatId, { text: '', callback_data: data });
+      expect(answers().at(-1)).toBe(TEXT.forgedButton);
+    }
+    expect(tg.calls.filter((c) => c.method === 'editMessageText')).toHaveLength(0);
+  });
+});

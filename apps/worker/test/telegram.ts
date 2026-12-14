@@ -6,8 +6,11 @@ export interface SentCall {
   body: Record<string, unknown>;
 }
 
-/** Records Bot API calls; `failNext` makes the next call answer 500. Any other fetch fails. */
-export function fakeTelegram() {
+/**
+ * Records Bot API calls; `failNext` makes the next call answer 500. Any other
+ * fetch goes to `other` (e.g. a TVmaze fake's implementation), or fails.
+ */
+export function fakeTelegram(other?: (input: RequestInfo | URL) => Promise<Response>) {
   const state = {
     calls: [] as SentCall[],
     /** Answers for the next calls, in order: an HTTP status and description, or null for success. */
@@ -19,7 +22,10 @@ export function fakeTelegram() {
   };
   vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    if (url.hostname !== 'api.telegram.org') throw new Error(`unexpected fetch ${url.href}`);
+    if (url.hostname !== 'api.telegram.org') {
+      if (other) return other(input);
+      throw new Error(`unexpected fetch ${url.href}`);
+    }
     const method = url.pathname.split('/').at(-1)!;
     const raw = typeof init?.body === 'string' ? init.body : '{}';
     const body = JSON.parse(raw) as Record<string, unknown>;

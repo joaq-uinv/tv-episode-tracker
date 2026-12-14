@@ -204,6 +204,24 @@ const cases: IsolationCase[] = [
     },
   },
   {
+    covers: 'trackedShows.showOutline',
+    name: 'does not count B’s Watch States',
+    async run({ repos, a, showId }) {
+      expect(await repos.trackedShows.showOutline(a, showId, 1e15)).toMatchObject({
+        aired: 2,
+        watched: 0,
+      });
+    },
+  },
+  {
+    covers: 'trackedShows.seasonEpisodes',
+    name: 'does not show B’s Watch States',
+    async run({ repos, a, showId }) {
+      const eps = await repos.trackedShows.seasonEpisodes(a, showId, 1);
+      expect(eps.map((e) => e.watched)).toEqual([false, false]);
+    },
+  },
+  {
     covers: 'trackedShows.upcomingEpisodes',
     name: 'does not return B’s Upcoming',
     async run({ repos, a }) {

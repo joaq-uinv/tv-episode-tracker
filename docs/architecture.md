@@ -205,7 +205,8 @@ After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a ste
 - Webhook registered with `setWebhook(url, secret_token, allowed_updates=["message","callback_query"])` by `scripts/telegram-webhook.mjs` (the Owner runs it once per environment). Without `TELEGRAM_BOT_TOKEN` and a `TELEGRAM_WEBHOOK_SECRET` of at least 32 characters the webhook answers 404 and Ajustes says the bot is not configured.
 - Router in `http/telegram.ts` → `services/bot/*`. Messages rendered from templates in `es-AR`.
 - Commands: `/start`, `/link <code>`, `/next`, `/backlog`, `/upcoming`, `/search <q>`, `/shows`, `/help`.
-- Callback actions (`v1:<a>:<id>:<hmac8>`): `w` watched, `u` unwatched, `t` mark up to here, `s<status>` change status, `a` add show, `l` list batch episodes, `p<page>` paginate.
+- Callback actions (`v1:<a>:<id>:<hmac8>`, `<a>` one or two letters; the full list is `CALLBACK_ACTIONS` in `security/telegram.ts`): `w`/`u` Watched/Unwatched on an Episode message; `nw` Watched from the `/next` list; `ew`/`eu` Watched/Unwatched in a season page; `v` open the season page holding an Episode; `o` open a Show; `f` the `/shows` status menu; `p<status>` a page of Tracked Shows (the id is the page); `s<status>` set a Show's Show Status from its Show view; `a<status>` add a `/search` result. `<status>` is `w` Watching, `q` Plan to Watch, `p` Paused, `d` Dropped. Coming with Alerts (1e): `t` mark up to here, `l` list Release Batch Episodes.
+- A button that changes data redraws the message it is on from the User's current data (the `/next` list, the season page, the Show view). `/search` calls the Catalog and is limited to 10 per chat per minute; a Catalog failure gets a reply instead of a retry.
 - After a callback, the original message is edited (e.g. "✅ Visto" → "↩️ Desmarcar") so the chat reflects the current state.
 
 ## 10. PWA
