@@ -14,6 +14,13 @@ Requires Node 22+ and pnpm 10 (`corepack enable`).
 - `pnpm --filter @tet/web dev` (PWA, proxies `/api` to :8787)
 - After changing `apps/worker/src/db/schema.ts`: `pnpm --filter @tet/worker db:generate`
 
+### Telegram bot (per environment)
+
+1. Create the bot with @BotFather and keep its token.
+2. From `apps/worker`: `pnpm exec wrangler secret put TELEGRAM_BOT_TOKEN --env staging`, then `TELEGRAM_WEBHOOK_SECRET` the same way: a random value of 32+ characters from `A-Z a-z 0-9 _ -`, e.g. `openssl rand -hex 32`.
+3. From the repository root, with the same two values in the environment: `node scripts/telegram-webhook.mjs https://<worker-host>`.
+4. In the app: Ajustes → Telegram → Vincular, then send the code to the bot.
+
 - Glossary: [`CONTEXT.md`](CONTEXT.md)
 - Spec: [`docs/spec.md`](docs/spec.md)
 - Architecture: [`docs/architecture.md`](docs/architecture.md)

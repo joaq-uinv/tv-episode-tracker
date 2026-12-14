@@ -496,6 +496,20 @@ h2 {
   font-size: 15px;
 }
 
+.link-code {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 28px;
+  letter-spacing: 0.08em;
+}
+
+a.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
 /* Próximos */
 .day {
   margin-bottom: 20px;

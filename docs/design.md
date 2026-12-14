@@ -63,7 +63,7 @@ Show detail (`/series/:id`) is pushed over any tab.
 Groups:
 1. **Cuenta**: name, time zone (default Buenos Aires), passkeys list (add / revoke), recovery codes (regenerate).
 2. **Notificaciones**: channels (Telegram ✓ / Web Push — phase 3), Quiet Hours (from/to), Weekly Digest toggle.
-3. **Telegram**: linked status; "Vincular" shows a 6-character code + "Enviá `/link ABC123` a @<bot>", with a deep link `https://t.me/<bot>?start=ABC123`; "Desvincular".
+3. **Telegram**: linked status; "Vincular" shows an 8-character code (as "4F2K 9QXA") + "Enviá `/link 4F2K9QXA` a @<bot>", with a deep link `https://t.me/<bot>?start=4F2K9QXA`, and a countdown of its 10 minutes; "Desvincular".
 4. **Trakt**: linked user; last sync; "Reimportar"; "Sin coincidencia (3)" → list.
 5. **Mis datos**: "Exportar (JSON)", "Borrar cuenta" (red; requires passkey confirmation).
 6. **Estado del sistema**: last Catalog refresh, last Trakt sync, outbox pending, last errors.

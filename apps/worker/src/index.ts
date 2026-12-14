@@ -2,11 +2,12 @@ import type { Env } from './env';
 import { createApp, withDb } from './http/app';
 import { auth } from './http/auth';
 import { me } from './http/me';
+import { telegram } from './http/telegram';
 import { tracking } from './http/tracking';
 import { CatalogUnavailableError } from './providers/catalog';
 import { apiSecurityHeaders, sameOrigin } from './security/webHardening';
 
-/** Public routes that authenticate without a browser Origin (none yet; Telegram in 1d). */
+/** Public routes that authenticate without a browser Origin: the webhook has its own secret. */
 const ORIGIN_EXEMPT = ['/api/telegram/webhook'];
 
 const app = createApp().basePath('/api');
@@ -18,6 +19,7 @@ app.use('*', withDb);
 app.get('/health', (c) => c.json({ status: 'ok' }));
 app.route('/auth', auth);
 app.route('/me', me);
+app.route('/telegram', telegram);
 app.route('/', tracking);
 
 app.notFound((c) => c.json({ error: 'not_found' }, 404));

@@ -36,6 +36,18 @@ export function catalogRepository(db: Db) {
       return row;
     },
 
+    /** One Episode with its Show's name, for bot messages. */
+    async episodeWithShow(
+      episodeId: number,
+    ): Promise<(EpisodeRow & { showName: string }) | undefined> {
+      const [row] = await db
+        .select({ episode: episodes, showName: shows.name })
+        .from(episodes)
+        .innerJoin(shows, eq(shows.id, episodes.showId))
+        .where(eq(episodes.id, episodeId));
+      return row ? { ...row.episode, showName: row.showName } : undefined;
+    },
+
     episodes(showId: number): Promise<EpisodeRow[]> {
       return db
         .select()

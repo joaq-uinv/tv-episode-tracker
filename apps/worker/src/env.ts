@@ -15,4 +15,12 @@ export interface Env {
    * Unset (tests, local dev): the request's own origin.
    */
   APP_ORIGIN?: string;
+  /** Bot token from @BotFather (Wrangler secret). Unset: the bot is off. */
+  TELEGRAM_BOT_TOKEN?: string;
+  /**
+   * Shared with Telegram through setWebhook's secret_token; every webhook
+   * request must carry it in X-Telegram-Bot-Api-Secret-Token. Also the key
+   * that signs callback buttons. Wrangler secret, at least 32 characters.
+   */
+  TELEGRAM_WEBHOOK_SECRET?: string;
 }

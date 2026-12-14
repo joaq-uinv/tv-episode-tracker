@@ -117,6 +117,39 @@ export const webauthnChallenges = sqliteTable(
   ],
 );
 
+/**
+ * A User's Linked Chat (CONTEXT.md): at most one per User, and a chat
+ * belongs to one User. Only private chats are linked.
+ */
+export const telegramLinks = sqliteTable('telegram_links', {
+  userId: text('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  chatId: integer('chat_id').notNull().unique(),
+  linkedAt: integer('linked_at').notNull().default(now),
+});
+
+/**
+ * One-time codes shown in Ajustes and sent to the bot as `/link <code>`
+ * (spec FR-42). Only a SHA-256 of the code is stored; valid 10 minutes,
+ * used once. A new code replaces the User's earlier unused ones.
+ */
+export const telegramLinkCodes = sqliteTable(
+  'telegram_link_codes',
+  {
+    codeHash: text('code_hash').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    expiresAt: integer('expires_at').notNull(),
+    usedAt: integer('used_at'),
+  },
+  (t) => [
+    index('telegram_link_codes_user_idx').on(t.userId),
+    index('telegram_link_codes_expires_idx').on(t.expiresAt),
+  ],
+);
+
 // ---------------------------------------------------------------------------
 // Shared Catalog tables: reference data, no user_id.
 // ---------------------------------------------------------------------------
@@ -234,6 +267,16 @@ export const rateLimits = sqliteTable('rate_limits', {
   windowStart: integer('window_start').notNull(),
   count: integer('count').notNull(),
 });
+
+/** Telegram webhook dedupe by update_id (spec FR-53). Purged after 7 days (Phase 1e). */
+export const telegramUpdates = sqliteTable(
+  'telegram_updates',
+  {
+    updateId: integer('update_id').primaryKey(),
+    processedAt: integer('processed_at').notNull().default(now),
+  },
+  (t) => [index('telegram_updates_processed_idx').on(t.processedAt)],
+);
 
 export const jobState = sqliteTable('job_state', {
   job: text('job').primaryKey(),
