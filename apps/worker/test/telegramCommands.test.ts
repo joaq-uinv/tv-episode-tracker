@@ -224,6 +224,13 @@ describe('/backlog and /upcoming', () => {
     expect(text).toContain(`${hhmm} · El Faro`);
   });
 
+  it('/upcoming falls back to UTC for a time zone the runtime does not know', async () => {
+    const { userId, chatId } = await linkedUser();
+    await db.update(users).set({ timeZone: 'Mars/Olympus' }).where(eq(users.id, userId));
+    await seedShow(userId, 'El Faro', 'watching', [{ number: 1, airedAt: Date.now() + DAY }]);
+    expect((await send(chatId, '/upcoming')).body.text).toContain('El Faro S01E01');
+  });
+
   it('say when there is nothing', async () => {
     const { chatId } = await linkedUser();
     expect((await send(chatId, '/backlog')).body.text).toBe(TEXT.backlogEmpty);
@@ -270,10 +277,24 @@ describe('/search', () => {
     const tracked = await db.select().from(trackedShows).where(eq(trackedShows.userId, userId));
     expect(tracked).toEqual([expect.objectContaining({ status: 'watching' })]);
     expect(answers().at(-1)).toBe('✓ Severance: Viendo');
+    // An old search button only adds: a tracked Show keeps its Show Status.
     await tap(chatId, buttonFor('1. ⭐ Quiero ver', call));
+    expect(answers().at(-1)).toBe('Ya está en tus series: Viendo');
     expect(
       (await db.select().from(trackedShows).where(eq(trackedShows.userId, userId)))[0]?.status,
-    ).toBe('plan_to_watch');
+    ).toBe('watching');
+  });
+
+  it('shows the title as typed, and answers when the Catalog fails while adding', async () => {
+    const { userId, chatId } = await linkedUser();
+    catalogShow('Severance');
+    const call = await send(chatId, '/search Severance');
+    expect(call.body.text).toContain('Resultados para "Severance"');
+    tv.status = 503;
+    const res = await deliver(press(chatId, buttonFor('1. ➕ Viendo', call).callback_data));
+    expect(res.status).toBe(200);
+    expect(answers().at(-1)).toBe(TEXT.tryAgain);
+    expect(await db.select().from(trackedShows).where(eq(trackedShows.userId, userId))).toEqual([]);
   });
 
   it('asks for a title, says when nothing matched, and survives a Catalog failure', async () => {

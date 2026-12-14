@@ -62,7 +62,18 @@ function fit(lines: string[]): string {
     lines = lines.slice(0, -1);
     text = `${lines.join('\n')}\n…`;
   }
-  return text.slice(0, TEXT_MAX);
+  return clip(text, TEXT_MAX);
+}
+
+/** The User's time zone, or UTC if it is missing or unknown to this runtime. */
+function validZone(zone: string | undefined): string {
+  if (!zone) return 'UTC';
+  try {
+    new Intl.DateTimeFormat('es-AR', { timeZone: zone });
+    return zone;
+  } catch {
+    return 'UTC';
+  }
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -110,7 +121,7 @@ export async function upcomingView(d: ViewDeps): Promise<View> {
     d.repos.users.profile(d.userId),
   ]);
   if (episodes.length === 0) return { text: TEXT.upcomingEmpty, keyboard: [] };
-  const timeZone = profile?.timeZone ?? 'UTC';
+  const timeZone = validZone(profile?.timeZone);
   const lines = [`Próximos ${UPCOMING_DAYS} días:`];
   let day = '';
   for (const ep of episodes.slice(0, UPCOMING_MAX)) {
@@ -128,7 +139,7 @@ export async function upcomingView(d: ViewDeps): Promise<View> {
 
 /** /search <title>: up to 5 Catalog results, each with [➕ Viendo] [⭐ Quiero ver] (FR-10). */
 export async function searchView(d: ViewDeps, query: string): Promise<View> {
-  const results = (await d.tracking.search(query)).slice(0, SEARCH_MAX);
+  const results = (await d.tracking.search(query.toLowerCase())).slice(0, SEARCH_MAX);
   if (results.length === 0) return { text: TEXT.searchEmpty, keyboard: [] };
   const lines = [`Resultados para "${clip(query, 60)}":`, ''];
   const keyboard: InlineKeyboard = [];
@@ -187,45 +198,39 @@ export async function showsPageView(d: ViewDeps, code: StatusCode, page: number)
 
 /** A Show: its Show Status (with buttons to change it) and its seasons. */
 export async function showView(d: ViewDeps, showId: number): Promise<View> {
-  const show = await d.tracking.detail(d.userId, showId, d.now);
-  if (!show) return { text: TEXT.showGone, keyboard: [[await button(d, '↩️ Estados', 'f', 1)]] };
-  const regular = show.seasons.flatMap((s) => s.episodes);
-  const aired = regular.filter((e) => e.airedAt !== null && e.airedAt <= d.now);
-  const lines = [`📺 ${clip(show.name, 80)}`];
-  lines.push(
-    show.tracked ? `Estado: ${STATUS_LABEL[show.tracked.status]}` : 'No está en tus series.',
-  );
-  if (aired.length > 0) {
-    lines.push(`Vistos: ${aired.filter((e) => e.watched).length} de ${aired.length} emitidos`);
+  let show = await d.catalog.show(showId);
+  // A Show not yet loaded from the Catalog (never tracked by anyone): load it once.
+  if (show && show.refreshedAt === null) {
+    await d.tracking.detail(d.userId, showId, d.now);
+    show = await d.catalog.show(showId);
   }
+  if (!show) return { text: TEXT.showGone, keyboard: [[await button(d, '↩️ Estados', 'f', 1)]] };
+  const [outline, tracked] = await Promise.all([
+    d.repos.trackedShows.showOutline(d.userId, showId, d.now),
+    d.repos.trackedShows.get(d.userId, showId),
+  ]);
+  const lines = [`📺 ${clip(show.name, 80)}`];
+  lines.push(tracked ? `Estado: ${STATUS_LABEL[tracked.status]}` : 'No está en tus series.');
+  if (outline.aired > 0) lines.push(`Vistos: ${outline.watched} de ${outline.aired} emitidos`);
   const statusButton = (s: ShowStatus) =>
-    button(
-      d,
-      `${show.tracked?.status === s ? '• ' : ''}${STATUS_LABEL[s]}`,
-      `s${codeOf(s)}`,
-      showId,
-    );
+    button(d, `${tracked?.status === s ? '• ' : ''}${STATUS_LABEL[s]}`, `s${codeOf(s)}`, showId);
   const keyboard: InlineKeyboard = [
     [await statusButton('watching'), await statusButton('plan_to_watch')],
     [await statusButton('paused'), await statusButton('dropped')],
   ];
-  const seasons = [];
-  for (const s of show.seasons.slice(0, SEASON_BUTTONS_MAX)) {
-    seasons.push(await button(d, `T${s.season}`, 'v', s.episodes[0]!.id));
-  }
-  if (show.specials.length > 0) {
-    seasons.push(await button(d, 'Especiales', 'v', show.specials[0]!.id));
-  }
+  const regular = outline.seasons.filter((s) => !s.isSpecial);
+  const specials = outline.seasons.find((s) => s.isSpecial);
+  const seasons = await Promise.all([
+    ...regular
+      .slice(0, SEASON_BUTTONS_MAX)
+      .map((s) => button(d, `T${s.season}`, 'v', s.firstEpisodeId)),
+    ...(specials ? [button(d, 'Especiales', 'v', specials.firstEpisodeId)] : []),
+  ]);
   for (let i = 0; i < seasons.length; i += 4) keyboard.push(seasons.slice(i, i + 4));
-  if (show.seasons.length > SEASON_BUTTONS_MAX) lines.push('(Las demás temporadas, en la app.)');
+  if (regular.length > SEASON_BUTTONS_MAX) lines.push('(Las demás temporadas, en la app.)');
   keyboard.push([
-    show.tracked
-      ? await button(
-          d,
-          `↩️ ${STATUS_TAB_LABEL[show.tracked.status]}`,
-          `p${codeOf(show.tracked.status)}`,
-          1,
-        )
+    tracked
+      ? await button(d, `↩️ ${STATUS_TAB_LABEL[tracked.status]}`, `p${codeOf(tracked.status)}`, 1)
       : await button(d, '↩️ Estados', 'f', 1),
   ]);
   return { text: fit(lines), keyboard };
@@ -234,13 +239,14 @@ export async function showView(d: ViewDeps, showId: number): Promise<View> {
 /** The page of a season (or of the Specials) that holds an Episode, 10 Episodes per page. */
 export async function seasonView(d: ViewDeps, episodeId: number): Promise<View> {
   const ep = await d.catalog.episodeWithShow(episodeId);
-  const show = ep && (await d.tracking.detail(d.userId, ep.showId, d.now));
-  if (!ep || !show) {
+  if (!ep) {
     return { text: TEXT.episodeGone, keyboard: [[await button(d, '↩️ Estados', 'f', 1)]] };
   }
-  const list = ep.isSpecial
-    ? show.specials
-    : (show.seasons.find((s) => s.season === ep.season)?.episodes ?? []);
+  const list = await d.repos.trackedShows.seasonEpisodes(
+    d.userId,
+    ep.showId,
+    ep.isSpecial ? 'specials' : ep.season,
+  );
   const index = Math.max(
     list.findIndex((e) => e.id === episodeId),
     0,
@@ -252,11 +258,16 @@ export async function seasonView(d: ViewDeps, episodeId: number): Promise<View> 
     list.length > SEASON_PAGE_SIZE
       ? ` (${start + 1}–${start + page.length} de ${list.length})`
       : '';
-  const keyboard: InlineKeyboard = [];
-  for (const e of page) {
-    const label = `${e.watched ? '✅' : '◻️'} ${episodeCode(e)}${e.name ? ` ${clip(e.name, 28)}` : ''}`;
-    keyboard.push([await button(d, label, e.watched ? 'eu' : 'ew', e.id)]);
-  }
+  const keyboard: InlineKeyboard = await Promise.all(
+    page.map(async (e) => [
+      await button(
+        d,
+        `${e.watched ? '✅' : '◻️'} ${episodeCode(e)}${e.name ? ` ${clip(e.name, 28)}` : ''}`,
+        e.watched ? 'eu' : 'ew',
+        e.id,
+      ),
+    ]),
+  );
   const nav = [];
   const prev = list[start - SEASON_PAGE_SIZE];
   const next = list[start + SEASON_PAGE_SIZE];
@@ -265,7 +276,7 @@ export async function seasonView(d: ViewDeps, episodeId: number): Promise<View> 
   if (nav.length > 0) keyboard.push(nav);
   keyboard.push([await button(d, '↩️ Serie', 'o', ep.showId)]);
   return {
-    text: `📺 ${clip(show.name, 80)}\n${title}${range}\nTocá un capítulo para marcarlo o desmarcarlo.`,
+    text: `📺 ${clip(ep.showName, 80)}\n${title}${range}\nTocá un capítulo para marcarlo o desmarcarlo.`,
     keyboard,
   };
 }

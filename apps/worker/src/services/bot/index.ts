@@ -13,7 +13,7 @@ import {
   type CallbackAction,
   type StatusCode,
 } from '../../security/telegram';
-import { episodeCode, episodeLine, STATUS_LABEL, TEXT } from './messages';
+import { clip, episodeCode, episodeLine, STATUS_LABEL, TEXT } from './messages';
 import {
   backlogView,
   nextView,
@@ -127,7 +127,7 @@ async function search(chatId: number, query: string, view: ViewDeps, deps: Deps)
   }
   let result: View;
   try {
-    result = await searchView(view, q.toLowerCase());
+    result = await searchView(view, q);
   } catch (error) {
     // The Catalog failed: say so rather than have Telegram redeliver the search.
     console.warn(error);
@@ -215,18 +215,35 @@ async function onCallback(query: NonNullable<Update['callback_query']>, deps: De
   const kind = name[0] as 'p' | 's' | 'a';
   const status = STATUS_CODES[name[1] as StatusCode];
   if (kind === 'p') return redraw(await showsPageView(view, name[1] as StatusCode, id));
-  // 's' (from a Show) and 'a' (from /search) both set the Show Status (FR-10, FR-12);
-  // setting it again on a redelivery changes nothing.
-  const result = await deps.tracking.track(userId, id, status, deps.now);
+  // 'a' (from an old /search message) only adds (FR-10): a Show already tracked keeps
+  // its Show Status. 's' (from the Show view) sets it (FR-12). Either is a no-op when
+  // redelivered.
+  if (kind === 'a') {
+    const current = await deps.repos.trackedShows.get(userId, id);
+    if (current) {
+      await answerQuietly(deps, query.id, `Ya está en tus series: ${STATUS_LABEL[current.status]}`);
+      return;
+    }
+  }
+  let result: 'ok' | 'not_found';
+  try {
+    result = await deps.tracking.track(userId, id, status, deps.now);
+  } catch (error) {
+    // The Catalog failed while loading the Show: say so rather than retry for minutes.
+    console.warn(error);
+    await answerQuietly(deps, query.id, TEXT.tryAgain);
+    return;
+  }
   if (result === 'not_found') {
-    await deps.telegram.answerCallback(query.id, TEXT.showGone);
+    await answerQuietly(deps, query.id, TEXT.showGone);
     return;
   }
   if (kind === 's') return redraw(await showView(view, id), STATUS_LABEL[status]);
   const show = await deps.catalog.show(id);
-  await deps.telegram.answerCallback(
+  await answerQuietly(
+    deps,
     query.id,
-    `✓ ${show?.name ?? 'Serie'}: ${STATUS_LABEL[status]}`.slice(0, 200),
+    `✓ ${clip(show?.name ?? 'Serie', 150)}: ${STATUS_LABEL[status]}`,
   );
 }
 

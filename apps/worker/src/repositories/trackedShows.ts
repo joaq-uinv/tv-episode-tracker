@@ -151,6 +151,79 @@ export function trackedShowsRepository(db: Db) {
         order by "showId", "rank"`);
     },
 
+    /**
+     * A Show at a glance, for the bot's Show view: the first Episode of each
+     * season (Specials as one group, last) and, for this User, how many
+     * non-Special Episodes have Aired and how many of those are Watched.
+     */
+    async showOutline(
+      userId: UserId,
+      showId: number,
+      now: number,
+    ): Promise<{
+      seasons: { season: number; isSpecial: boolean; firstEpisodeId: number }[];
+      aired: number;
+      watched: number;
+    }> {
+      const [seasons, counts] = await Promise.all([
+        db.all<{ season: number; isSpecial: number; firstEpisodeId: number }>(sql`
+          select "season", "isSpecial", "firstEpisodeId" from (
+            select e.season as "season", e.is_special as "isSpecial", e.id as "firstEpisodeId",
+              row_number() over (
+                partition by e.is_special, case when e.is_special = 1 then 0 else e.season end
+                order by e.season, e.number, e.id) as "rank"
+            from episodes e where e.show_id = ${showId})
+          where "rank" = 1
+          order by "isSpecial", "season"`),
+        db.all<{ aired: number; watched: number | null }>(sql`
+          select count(*) as "aired", sum(case when w.watched = 1 then 1 else 0 end) as "watched"
+          from episodes e
+          left join watch_states w on w.episode_id = e.id and w.user_id = ${userId}
+          where e.show_id = ${showId} and e.is_special = 0 and e.aired_at <= ${now}`),
+      ]);
+      return {
+        seasons: seasons.map((r) => ({ ...r, isSpecial: Boolean(r.isSpecial) })),
+        aired: counts[0]?.aired ?? 0,
+        watched: counts[0]?.watched ?? 0,
+      };
+    },
+
+    /** One season of a Show (or its Specials), in order, with this User's Watch States. */
+    async seasonEpisodes(
+      userId: UserId,
+      showId: number,
+      season: number | 'specials',
+    ): Promise<
+      {
+        id: number;
+        season: number;
+        number: number;
+        name: string | null;
+        isSpecial: boolean;
+        watched: boolean;
+      }[]
+    > {
+      const rows = await db.all<{
+        id: number;
+        season: number;
+        number: number;
+        name: string | null;
+        isSpecial: number;
+        watched: number;
+      }>(sql`
+        select e.id as "id", e.season as "season", e.number as "number", e.name as "name",
+          e.is_special as "isSpecial", coalesce(w.watched, 0) as "watched"
+        from episodes e
+        left join watch_states w on w.episode_id = e.id and w.user_id = ${userId}
+        where e.show_id = ${showId} and ${
+          season === 'specials'
+            ? sql`e.is_special = 1`
+            : sql`e.is_special = 0 and e.season = ${season}`
+        }
+        order by e.season, e.number, e.id`);
+      return rows.map((r) => ({ ...r, isSpecial: Boolean(r.isSpecial), watched: r.watched === 1 }));
+    },
+
     /** Non-Special Episodes of Watching shows airing in (from, until]. */
     upcomingEpisodes(userId: UserId, from: number, until: number): Promise<EpisodeWithShow[]> {
       return db.all(sql`

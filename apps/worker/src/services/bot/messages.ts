@@ -65,6 +65,7 @@ export const TEXT = {
   searchFailed: 'No pude buscar ahora. Probá de nuevo en un rato.',
   tooManySearches: 'Demasiadas búsquedas seguidas. Probá de nuevo en un minuto.',
   showGone: 'Esa serie ya no está en el catálogo.',
+  tryAgain: 'No pude hacerlo ahora. Probá de nuevo en un rato.',
   forgedButton: 'Ese botón ya no es válido.',
   notTracked: 'Esa serie ya no está en tus series.',
   episodeGone: 'Ese capítulo ya no está en el catálogo.',
