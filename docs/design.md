@@ -99,7 +99,7 @@ Postponement Notice: `⏰ El Faro S02E06 se pospuso al jueves 18/12 23:00.`
 
 Weekly Digest (Monday 09:00): list grouped by day, max 20 lines, "+N más en la app".
 
-`/next`: one line per Watching show with its Next Episode and a ✅ button. `/search <título>`: up to 5 results, each with [➕ Viendo] [⭐ Quiero ver]. `/shows`: status filter buttons → paginated list (8 per page) → tapping a Show opens seasons → episodes with ✅ / ↩️.
+`/next`: one line per Watching show with its Next Episode and a ✅ button. `/search <título>`: up to 5 results, each with [➕ Viendo] [⭐ Quiero ver]. `/shows`: status filter buttons → paginated list (8 per page) → tapping a Show opens it (Show Status buttons and one button per season) → a season page (10 Episodes per page), each Episode a button showing ✅ or ◻️ that toggles it. `/backlog`: up to 12 Shows, 3 Episodes each with the Show's count. `/upcoming`: the next 14 days by day, up to 25 lines. Longer lists end with "+N más en la app".
 
 Unlinked chat: "Este bot es privado. Si tenés cuenta, generá un código en Ajustes → Telegram y enviá /link CODIGO."
 

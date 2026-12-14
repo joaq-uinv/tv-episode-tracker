@@ -1,10 +1,31 @@
 import type { Db } from '../../db/client';
 import type { TelegramClient } from '../../providers/telegram';
+import type { Repositories, UserId } from '../../repositories';
 import type { catalogRepository } from '../../repositories/catalog';
 import type { TrackingService } from '../tracking';
 import { hit } from '../../security/rateLimit';
-import { linkedUser, redeemLinkCode, signCallback, verifyCallback } from '../../security/telegram';
-import { episodeCode, episodeLine, TEXT } from './messages';
+import {
+  linkedUser,
+  redeemLinkCode,
+  signCallback,
+  STATUS_CODES,
+  verifyCallback,
+  type CallbackAction,
+  type StatusCode,
+} from '../../security/telegram';
+import { episodeCode, episodeLine, STATUS_LABEL, TEXT } from './messages';
+import {
+  backlogView,
+  nextView,
+  searchView,
+  seasonView,
+  showsPageView,
+  showView,
+  statusMenuView,
+  upcomingView,
+  type View,
+  type ViewDeps,
+} from './views';
 
 /** The parts of a Telegram Update the bot reads (allowed_updates: message, callback_query). */
 export interface Update {
@@ -23,12 +44,15 @@ export interface Update {
 
 /** /link attempts per chat (a link code has 40 bits; this keeps guessing hopeless). */
 const LINK_RULE = { bucket: 'tg-link', limit: 5, windowMs: 15 * 60 * 1000 };
+/** /search per chat: each one calls the Catalog (TVmaze allows about 20 calls per 10 s). */
+const SEARCH_RULE = { bucket: 'tg-search', limit: 10, windowMs: 60 * 1000 };
 
 interface Deps {
   db: Db;
   telegram: TelegramClient;
   catalog: ReturnType<typeof catalogRepository>;
   tracking: TrackingService;
+  repos: Repositories;
   secret: string;
   now: number;
 }
@@ -62,8 +86,54 @@ async function onMessage(message: NonNullable<Update['message']>, deps: Deps) {
     else if (name === '/link') await deps.telegram.sendMessage(chat.id, TEXT.linkUsage);
     return;
   }
-  // Commands for Linked Chats arrive with the next part of Phase 1d.
-  await deps.telegram.sendMessage(chat.id, TEXT.help);
+  const view = viewDeps(deps, chat.id, userId);
+  const send = (v: View) => deps.telegram.sendMessage(chat.id, v.text, v.keyboard);
+  switch (name) {
+    case '/next':
+      return send(await nextView(view));
+    case '/backlog':
+      return send(await backlogView(view));
+    case '/upcoming':
+      return send(await upcomingView(view));
+    case '/shows':
+      return send(await statusMenuView(view));
+    case '/search':
+      return search(chat.id, args.join(' '), view, deps);
+    default:
+      // /help, /start and anything else.
+      return deps.telegram.sendMessage(chat.id, TEXT.help);
+  }
+}
+
+const viewDeps = (deps: Deps, chatId: number, userId: UserId): ViewDeps => ({
+  tracking: deps.tracking,
+  repos: deps.repos,
+  catalog: deps.catalog,
+  secret: deps.secret,
+  chatId,
+  userId,
+  now: deps.now,
+});
+
+async function search(chatId: number, query: string, view: ViewDeps, deps: Deps) {
+  const q = query.trim().replace(/\s+/g, ' ');
+  if ([...q].length < 2 || [...q].length > 100) {
+    await deps.telegram.sendMessage(chatId, TEXT.searchUsage);
+    return;
+  }
+  if ((await hit(deps.db, `tg-search:${chatId}`, SEARCH_RULE, deps.now)) > SEARCH_RULE.limit) {
+    await deps.telegram.sendMessage(chatId, TEXT.tooManySearches);
+    return;
+  }
+  let result: View;
+  try {
+    result = await searchView(view, q.toLowerCase());
+  } catch (error) {
+    // The Catalog failed: say so rather than have Telegram redeliver the search.
+    console.warn(error);
+    result = { text: TEXT.searchFailed, keyboard: [] };
+  }
+  await deps.telegram.sendMessage(chatId, result.text, result.keyboard);
 }
 
 async function link(chatId: number, code: string, deps: Deps) {
@@ -122,34 +192,89 @@ async function onCallback(query: NonNullable<Update['callback_query']>, deps: De
     await deps.telegram.answerCallback(query.id, action ? undefined : TEXT.forgedButton);
     return;
   }
-  const ep = await deps.catalog.episodeWithShow(action.id);
-  if (!ep) {
-    await deps.telegram.answerCallback(query.id, TEXT.episodeGone);
+  const view = viewDeps(deps, chatId, userId);
+  const redraw = async (next: View, answer?: string) => {
+    await answerQuietly(deps, query.id, answer);
+    await deps.telegram.editMessage(chatId, message.message_id, next.text, next.keyboard);
+  };
+  const { action: name, id } = action;
+  switch (name) {
+    case 'w':
+    case 'u':
+    case 'nw':
+    case 'ew':
+    case 'eu':
+      return markEpisode(name, id, query.id, view, deps, redraw);
+    case 'v':
+      return redraw(await seasonView(view, id));
+    case 'o':
+      return redraw(await showView(view, id));
+    case 'f':
+      return redraw(await statusMenuView(view));
+  }
+  const kind = name[0] as 'p' | 's' | 'a';
+  const status = STATUS_CODES[name[1] as StatusCode];
+  if (kind === 'p') return redraw(await showsPageView(view, name[1] as StatusCode, id));
+  // 's' (from a Show) and 'a' (from /search) both set the Show Status (FR-10, FR-12);
+  // setting it again on a redelivery changes nothing.
+  const result = await deps.tracking.track(userId, id, status, deps.now);
+  if (result === 'not_found') {
+    await deps.telegram.answerCallback(query.id, TEXT.showGone);
     return;
   }
-  const watched = action.action === 'w';
-  // The callback id is unique per press, so a redelivered press is a duplicate op.
+  if (kind === 's') return redraw(await showView(view, id), STATUS_LABEL[status]);
+  const show = await deps.catalog.show(id);
+  await deps.telegram.answerCallback(
+    query.id,
+    `✓ ${show?.name ?? 'Serie'}: ${STATUS_LABEL[status]}`.slice(0, 200),
+  );
+}
+
+/**
+ * Watched/Unwatched from a button (FR-51). The callback id is unique per
+ * press, so a redelivered press is a duplicate op. FR-21: the bot marks only
+ * that Episode.
+ */
+async function markEpisode(
+  name: Extract<CallbackAction, 'w' | 'u' | 'nw' | 'ew' | 'eu'>,
+  episodeId: number,
+  queryId: string,
+  view: ViewDeps,
+  deps: Deps,
+  redraw: (next: View, answer?: string) => Promise<void>,
+) {
+  const ep = await deps.catalog.episodeWithShow(episodeId);
+  if (!ep) {
+    await deps.telegram.answerCallback(queryId, TEXT.episodeGone);
+    return;
+  }
+  const watched = name.endsWith('w');
   const [result] = await deps.tracking.applyWatchOps(
-    userId,
-    [{ opId: `tg:${query.id}`, episodeId: ep.id, watched, changedAt: deps.now }],
+    view.userId,
+    [{ opId: `tg:${queryId}`, episodeId: ep.id, watched, changedAt: deps.now }],
     'telegram',
     deps.now,
   );
   if (result?.result === 'not_tracked') {
-    await deps.telegram.answerCallback(query.id, TEXT.notTracked);
+    await deps.telegram.answerCallback(queryId, TEXT.notTracked);
     return;
   }
-  // Answer first, so the button stops spinning even if the edit then fails. The answer is
-  // best effort: on a redelivery after a failed edit Telegram refuses a second answer, and
-  // that must not stop the edit from being retried.
+  const answer = watched ? `Visto ${episodeCode(ep)}` : 'Desmarcado';
+  if (name === 'nw') return redraw(await nextView(view), answer);
+  if (name === 'ew' || name === 'eu') return redraw(await seasonView(view, ep.id), answer);
+  return redraw(await episodeMessage(ep, watched, view.chatId, deps.secret), answer);
+}
+
+/**
+ * Answers a button press, best effort, before the message is edited: the
+ * button stops spinning even if the edit then fails, and on a redelivery
+ * after a failed edit Telegram refuses a second answer, which must not stop
+ * the edit from being retried.
+ */
+async function answerQuietly(deps: Deps, queryId: string, text?: string) {
   try {
-    await deps.telegram.answerCallback(
-      query.id,
-      watched ? `Visto ${episodeCode(ep)}` : 'Desmarcado',
-    );
+    await deps.telegram.answerCallback(queryId, text);
   } catch {
-    // The edit below still shows the result.
+    // The edit still shows the result.
   }
-  const next = await episodeMessage(ep, watched, chatId, deps.secret);
-  await deps.telegram.editMessage(chatId, message.message_id, next.text, next.keyboard);
 }

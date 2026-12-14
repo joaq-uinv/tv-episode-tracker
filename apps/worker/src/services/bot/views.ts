@@ -1,0 +1,271 @@
+import type { ShowStatus } from '@tet/shared';
+import type { InlineKeyboard } from '../../providers/telegram';
+import type { Repositories, UserId } from '../../repositories';
+import type { catalogRepository } from '../../repositories/catalog';
+import {
+  signCallback,
+  STATUS_CODES,
+  type CallbackAction,
+  type StatusCode,
+} from '../../security/telegram';
+import type { TrackingService } from '../tracking';
+import { airDay, dayLabel } from './format';
+import { clip, episodeCode, episodeLine, STATUS_LABEL, STATUS_TAB_LABEL, TEXT } from './messages';
+
+/**
+ * The bot's list views (spec FR-50, design §4). Each returns the text and
+ * keyboard of one message, drawn from the User's current data, so a button
+ * that changes something redraws the message it is on.
+ */
+export interface View {
+  text: string;
+  keyboard: InlineKeyboard;
+}
+
+export interface ViewDeps {
+  tracking: TrackingService;
+  repos: Repositories;
+  catalog: ReturnType<typeof catalogRepository>;
+  secret: string;
+  chatId: number;
+  userId: UserId;
+  now: number;
+}
+
+/** Shows listed by /next and /backlog, Episode lines by /upcoming, Shows per /shows page. */
+export const NEXT_MAX = 20;
+export const BACKLOG_SHOWS_MAX = 12;
+export const BACKLOG_EPISODES_PER_SHOW = 3;
+export const UPCOMING_DAYS = 14;
+export const UPCOMING_MAX = 25;
+export const SEARCH_MAX = 5;
+export const SHOWS_PAGE_SIZE = 8;
+export const SEASON_PAGE_SIZE = 10;
+const SEASON_BUTTONS_MAX = 40;
+/** Telegram's limit is 4096 characters; leave room. */
+const TEXT_MAX = 4000;
+
+const codeOf = (status: ShowStatus) =>
+  (Object.keys(STATUS_CODES) as StatusCode[]).find((c) => STATUS_CODES[c] === status)!;
+
+function button(d: ViewDeps, text: string, action: CallbackAction, id: number) {
+  return signCallback(d.secret, d.chatId, action, id).then((data) => ({
+    text,
+    callback_data: data,
+  }));
+}
+
+/** Joins lines, dropping whole lines from the end to stay under Telegram's limit. */
+function fit(lines: string[]): string {
+  let text = lines.join('\n');
+  while (text.length > TEXT_MAX && lines.length > 1) {
+    lines = lines.slice(0, -1);
+    text = `${lines.join('\n')}\n…`;
+  }
+  return text.slice(0, TEXT_MAX);
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const more = (n: number, what: string) => (n > 0 ? [`+${n} ${what} más en la app.`] : []);
+
+/** /next: the Next Episode of each Watching show, with a ✅ button each. */
+export async function nextView(d: ViewDeps): Promise<View> {
+  const groups = await d.tracking.backlog(d.userId, d.now);
+  if (groups.length === 0) return { text: TEXT.nextEmpty, keyboard: [] };
+  const shown = groups.slice(0, NEXT_MAX);
+  const lines = ['Próximo capítulo de cada serie:', ''];
+  const keyboard: InlineKeyboard = [];
+  for (const g of shown) {
+    const ep = g.episodes[0]!;
+    lines.push(`📺 ${clip(g.showName, 40)} · ${episodeLine(ep, 40)}`);
+    keyboard.push([await button(d, `✅ ${clip(g.showName, 24)} ${episodeCode(ep)}`, 'nw', ep.id)]);
+  }
+  lines.push(...more(groups.length - shown.length, 'series'));
+  return { text: fit(lines), keyboard };
+}
+
+/** /backlog: Aired, Unwatched Episodes grouped by Show, most recently Aired first (FR-24). */
+export async function backlogView(d: ViewDeps): Promise<View> {
+  const groups = await d.tracking.backlog(d.userId, d.now);
+  if (groups.length === 0) return { text: TEXT.backlogEmpty, keyboard: [] };
+  const shown = groups.slice(0, BACKLOG_SHOWS_MAX);
+  const lines = ['Pendientes:'];
+  for (const g of shown) {
+    lines.push('', `📺 ${clip(g.showName, 40)} · ${plural(g.pending, 'pendiente', 'pendientes')}`);
+    for (const ep of g.episodes.slice(0, BACKLOG_EPISODES_PER_SHOW)) {
+      lines.push(`   ${episodeLine(ep, 40)}`);
+    }
+    if (g.pending > BACKLOG_EPISODES_PER_SHOW) {
+      lines.push(`   +${g.pending - BACKLOG_EPISODES_PER_SHOW} más`);
+    }
+  }
+  lines.push('', ...more(groups.length - shown.length, 'series'));
+  return { text: fit(lines), keyboard: [] };
+}
+
+/** /upcoming: Episodes of Watching shows in the next 14 days, by day (FR-25). */
+export async function upcomingView(d: ViewDeps): Promise<View> {
+  const [episodes, profile] = await Promise.all([
+    d.tracking.upcoming(d.userId, d.now, UPCOMING_DAYS),
+    d.repos.users.profile(d.userId),
+  ]);
+  if (episodes.length === 0) return { text: TEXT.upcomingEmpty, keyboard: [] };
+  const timeZone = profile?.timeZone ?? 'UTC';
+  const lines = [`Próximos ${UPCOMING_DAYS} días:`];
+  let day = '';
+  for (const ep of episodes.slice(0, UPCOMING_MAX)) {
+    // upcoming() only returns Episodes with an air instant.
+    const { key, time } = airDay({ airedAt: ep.airedAt!, airPrecision: ep.airPrecision }, timeZone);
+    if (key !== day) {
+      day = key;
+      lines.push('', `${dayLabel(key, d.now, timeZone)}:`);
+    }
+    lines.push(`   ${time ?? 'Sin hora'} · ${clip(ep.showName, 40)} ${episodeCode(ep)}`);
+  }
+  lines.push('', ...more(episodes.length - UPCOMING_MAX, 'capítulos'));
+  return { text: fit(lines), keyboard: [] };
+}
+
+/** /search <title>: up to 5 Catalog results, each with [➕ Viendo] [⭐ Quiero ver] (FR-10). */
+export async function searchView(d: ViewDeps, query: string): Promise<View> {
+  const results = (await d.tracking.search(query)).slice(0, SEARCH_MAX);
+  if (results.length === 0) return { text: TEXT.searchEmpty, keyboard: [] };
+  const lines = [`Resultados para "${clip(query, 60)}":`, ''];
+  const keyboard: InlineKeyboard = [];
+  for (const [i, r] of results.entries()) {
+    const n = i + 1;
+    const about = [r.premiered?.slice(0, 4), r.network].filter(Boolean).join(' · ');
+    lines.push(`${n}. ${clip(r.name, 60)}${about ? ` (${about})` : ''}`);
+    keyboard.push([
+      await button(d, `${n}. ➕ Viendo`, 'aw', r.id),
+      await button(d, `${n}. ⭐ Quiero ver`, 'aq', r.id),
+    ]);
+  }
+  return { text: fit(lines), keyboard };
+}
+
+/** /shows: the Show Status menu with counts. */
+export async function statusMenuView(d: ViewDeps): Promise<View> {
+  const shows = await d.tracking.list(d.userId, undefined, d.now);
+  if (shows.length === 0) return { text: TEXT.showsEmpty, keyboard: [] };
+  const count = (s: ShowStatus) => shows.filter((x) => x.status === s).length;
+  const entry = (s: ShowStatus) =>
+    button(d, `${STATUS_TAB_LABEL[s]} (${count(s)})`, `p${codeOf(s)}`, 1);
+  return {
+    text: 'Tus series. Elegí un estado:',
+    keyboard: [
+      [await entry('watching'), await entry('plan_to_watch')],
+      [await entry('paused'), await entry('dropped')],
+    ],
+  };
+}
+
+/** A page (from 1) of the Tracked Shows with one Show Status, 8 per page. */
+export async function showsPageView(d: ViewDeps, code: StatusCode, page: number): Promise<View> {
+  const status = STATUS_CODES[code];
+  const shows = await d.tracking.list(d.userId, status, d.now);
+  const back = [await button(d, '↩️ Estados', 'f', 1)];
+  if (shows.length === 0) {
+    return { text: `No tenés series en "${STATUS_TAB_LABEL[status]}".`, keyboard: [back] };
+  }
+  const pages = Math.ceil(shows.length / SHOWS_PAGE_SIZE);
+  const current = Math.min(Math.max(page, 1), pages);
+  const start = (current - 1) * SHOWS_PAGE_SIZE;
+  const keyboard: InlineKeyboard = [];
+  for (const s of shows.slice(start, start + SHOWS_PAGE_SIZE)) {
+    const unwatched = s.unwatched > 0 ? ` · ${s.unwatched} sin ver` : '';
+    keyboard.push([await button(d, `${clip(s.name, 32)}${unwatched}`, 'o', s.showId)]);
+  }
+  const nav = [];
+  if (current > 1) nav.push(await button(d, '◀️ Anterior', `p${code}`, current - 1));
+  if (current < pages) nav.push(await button(d, 'Siguiente ▶️', `p${code}`, current + 1));
+  if (nav.length > 0) keyboard.push(nav);
+  keyboard.push(back);
+  const where = pages > 1 ? ` · página ${current} de ${pages}` : '';
+  return { text: `${STATUS_TAB_LABEL[status]} (${shows.length})${where}`, keyboard };
+}
+
+/** A Show: its Show Status (with buttons to change it) and its seasons. */
+export async function showView(d: ViewDeps, showId: number): Promise<View> {
+  const show = await d.tracking.detail(d.userId, showId, d.now);
+  if (!show) return { text: TEXT.showGone, keyboard: [[await button(d, '↩️ Estados', 'f', 1)]] };
+  const regular = show.seasons.flatMap((s) => s.episodes);
+  const aired = regular.filter((e) => e.airedAt !== null && e.airedAt <= d.now);
+  const lines = [`📺 ${clip(show.name, 80)}`];
+  lines.push(
+    show.tracked ? `Estado: ${STATUS_LABEL[show.tracked.status]}` : 'No está en tus series.',
+  );
+  if (aired.length > 0) {
+    lines.push(`Vistos: ${aired.filter((e) => e.watched).length} de ${aired.length} emitidos`);
+  }
+  const statusButton = (s: ShowStatus) =>
+    button(
+      d,
+      `${show.tracked?.status === s ? '• ' : ''}${STATUS_LABEL[s]}`,
+      `s${codeOf(s)}`,
+      showId,
+    );
+  const keyboard: InlineKeyboard = [
+    [await statusButton('watching'), await statusButton('plan_to_watch')],
+    [await statusButton('paused'), await statusButton('dropped')],
+  ];
+  const seasons = [];
+  for (const s of show.seasons.slice(0, SEASON_BUTTONS_MAX)) {
+    seasons.push(await button(d, `T${s.season}`, 'v', s.episodes[0]!.id));
+  }
+  if (show.specials.length > 0) {
+    seasons.push(await button(d, 'Especiales', 'v', show.specials[0]!.id));
+  }
+  for (let i = 0; i < seasons.length; i += 4) keyboard.push(seasons.slice(i, i + 4));
+  if (show.seasons.length > SEASON_BUTTONS_MAX) lines.push('(Las demás temporadas, en la app.)');
+  keyboard.push([
+    show.tracked
+      ? await button(
+          d,
+          `↩️ ${STATUS_TAB_LABEL[show.tracked.status]}`,
+          `p${codeOf(show.tracked.status)}`,
+          1,
+        )
+      : await button(d, '↩️ Estados', 'f', 1),
+  ]);
+  return { text: fit(lines), keyboard };
+}
+
+/** The page of a season (or of the Specials) that holds an Episode, 10 Episodes per page. */
+export async function seasonView(d: ViewDeps, episodeId: number): Promise<View> {
+  const ep = await d.catalog.episodeWithShow(episodeId);
+  const show = ep && (await d.tracking.detail(d.userId, ep.showId, d.now));
+  if (!ep || !show) {
+    return { text: TEXT.episodeGone, keyboard: [[await button(d, '↩️ Estados', 'f', 1)]] };
+  }
+  const list = ep.isSpecial
+    ? show.specials
+    : (show.seasons.find((s) => s.season === ep.season)?.episodes ?? []);
+  const index = Math.max(
+    list.findIndex((e) => e.id === episodeId),
+    0,
+  );
+  const start = Math.floor(index / SEASON_PAGE_SIZE) * SEASON_PAGE_SIZE;
+  const page = list.slice(start, start + SEASON_PAGE_SIZE);
+  const title = ep.isSpecial ? 'Especiales' : `Temporada ${ep.season}`;
+  const range =
+    list.length > SEASON_PAGE_SIZE
+      ? ` (${start + 1}–${start + page.length} de ${list.length})`
+      : '';
+  const keyboard: InlineKeyboard = [];
+  for (const e of page) {
+    const label = `${e.watched ? '✅' : '◻️'} ${episodeCode(e)}${e.name ? ` ${clip(e.name, 28)}` : ''}`;
+    keyboard.push([await button(d, label, e.watched ? 'eu' : 'ew', e.id)]);
+  }
+  const nav = [];
+  const prev = list[start - SEASON_PAGE_SIZE];
+  const next = list[start + SEASON_PAGE_SIZE];
+  if (prev) nav.push(await button(d, '◀️ Anterior', 'v', prev.id));
+  if (next) nav.push(await button(d, 'Siguiente ▶️', 'v', next.id));
+  if (nav.length > 0) keyboard.push(nav);
+  keyboard.push([await button(d, '↩️ Serie', 'o', ep.showId)]);
+  return {
+    text: `📺 ${clip(show.name, 80)}\n${title}${range}\nTocá un capítulo para marcarlo o desmarcarlo.`,
+    keyboard,
+  };
+}

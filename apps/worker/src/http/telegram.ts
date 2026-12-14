@@ -64,6 +64,7 @@ telegram.post('/webhook', bodyLimit({ maxSize: 64 * 1024 }), async (c) => {
       telegram: telegramClient(c.env.TELEGRAM_BOT_TOKEN!),
       catalog: catalogRepository(db),
       tracking: c.var.tracking,
+      repos: c.var.repos,
       secret,
       now: Date.now(),
     });
