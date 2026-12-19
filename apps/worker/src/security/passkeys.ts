@@ -92,8 +92,11 @@ export async function bootstrapAllowed(
   configured: string | undefined,
   presented: string,
 ): Promise<boolean> {
-  if (!configured || configured.length < MIN_BOOTSTRAP_TOKEN_LENGTH) return false;
-  if (!(await secretsEqual(configured, presented))) return false;
+  // A secret stored from a pipe (`… | wrangler secret put`) can carry a
+  // trailing newline; the client already trims what the Owner types.
+  const expected = configured?.trim();
+  if (!expected || expected.length < MIN_BOOTSTRAP_TOKEN_LENGTH) return false;
+  if (!(await secretsEqual(expected, presented.trim()))) return false;
   return !(await isBootstrapped(db));
 }
 
