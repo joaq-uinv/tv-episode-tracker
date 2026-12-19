@@ -8,6 +8,7 @@ import type {
 import { createDb } from '../src/db/client';
 import { passkeys, sessions, users, webauthnChallenges } from '../src/db/schema';
 import { sha256Hex } from '../src/security/crypto';
+import { bootstrapAllowed } from '../src/security/passkeys';
 import { SESSION_TTL_MS } from '../src/security/sessions';
 import worker from '../src/index';
 import { client, ORIGIN } from './http';
@@ -46,6 +47,15 @@ describe('bootstrap: the very first passkey', () => {
     const c = client();
     expect((await registerOptions(c)).res.status).toBe(401);
     expect((await registerOptions(c, { bootstrapToken: `${TOKEN}x` })).res.status).toBe(401);
+  });
+
+  it('ignores whitespace around the configured token, as `wrangler secret put` from a pipe can store a newline', async () => {
+    expect(await bootstrapAllowed(db, `${TOKEN}\n`, TOKEN)).toBe(true);
+    expect(await bootstrapAllowed(db, ` ${TOKEN}\r\n`, ` ${TOKEN} `)).toBe(true);
+    expect(await bootstrapAllowed(db, ' '.repeat(40), '')).toBe(false);
+    // The minimum length applies after trimming: padding cannot meet it.
+    const short = TOKEN.slice(0, 31);
+    expect(await bootstrapAllowed(db, `${short}${' '.repeat(10)}`, short)).toBe(false);
   });
 
   it('creates the Owner once, with a session and 10 recovery codes, even when raced', async () => {
@@ -100,8 +110,17 @@ describe('bootstrap: the very first passkey', () => {
     expect(hashes).toContain(await sha256Hex(owner.codes[0]!.replace(/-/g, '')));
   });
 
-  it('refuses the bootstrap token once the Owner exists', async () => {
-    expect((await registerOptions(client(), { bootstrapToken: TOKEN })).res.status).toBe(401);
+  it('says the account is already set up once the Owner exists, whatever the token', async () => {
+    for (const bootstrapToken of [TOKEN, `${TOKEN}x`]) {
+      const res = await client().call('/auth/passkey/register/options', {
+        body: { bootstrapToken },
+      });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: 'already_bootstrapped' });
+    }
+    expect(await db.select().from(users)).toHaveLength(1);
+    // Without a token and without a session it is still a plain 401.
+    expect((await registerOptions(client())).res.status).toBe(401);
   });
 });
 
@@ -183,6 +202,14 @@ describe('passkey sign-in', () => {
 });
 
 describe('managing passkeys', () => {
+  it('lets a signed-in Owner add a passkey even when the request carries a bootstrap token', async () => {
+    const c = client();
+    await signIn(c, owner.key);
+    const { res, started } = await registerOptions(c, { bootstrapToken: TOKEN });
+    expect(res.status).toBe(200);
+    expect(started.options.excludeCredentials?.map((e) => e.id)).toContain(owner.key.id);
+  });
+
   it('adds a second passkey while signed in, lists and revokes it', async () => {
     const c = client();
     await signIn(c, owner.key);

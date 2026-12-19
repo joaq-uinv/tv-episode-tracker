@@ -4,6 +4,7 @@ import { forgetUserData, keys } from '../api/hooks';
 import { clearOfflineCache } from '../api/offlineCache';
 import {
   authErrorMessage,
+  bootstrapErrorMessage,
   registerPasskey,
   signInWithPasskey,
   signInWithRecoveryCode,
@@ -33,13 +34,13 @@ export function SignIn() {
       .then(clearOfflineCache);
   };
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<void>, message = authErrorMessage) {
     setBusy(true);
     setError(null);
     try {
       await action();
     } catch (e) {
-      setError(authErrorMessage(e));
+      setError(message(e));
     } finally {
       setBusy(false);
     }
@@ -119,7 +120,7 @@ export function SignIn() {
               });
               if (recovery) setCodes(recovery);
               else done();
-            });
+            }, bootstrapErrorMessage);
           }}
         >
           <label className="field">
@@ -132,6 +133,9 @@ export function SignIn() {
               value={token}
               onChange={(e) => setToken(e.target.value)}
               autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               required
             />
           </label>

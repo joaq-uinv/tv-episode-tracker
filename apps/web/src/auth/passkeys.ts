@@ -49,6 +49,20 @@ export function signInWithRecoveryCode(code: string) {
   });
 }
 
+/** A Spanish message for a failed first-time setup (bootstrap token). */
+export function bootstrapErrorMessage(error: unknown): string {
+  if (error instanceof Error && 'status' in error) {
+    const status = (error as { status: number }).status;
+    if (status === 409) {
+      return 'La cuenta ya está configurada. Volvé e ingresá con tu passkey o con un código de recuperación.';
+    }
+    if (status === 401) {
+      return 'El token no coincide, o el servidor no tiene un token de configuración válido (32 caracteres o más).';
+    }
+  }
+  return authErrorMessage(error);
+}
+
 /** A Spanish message for a failed auth attempt. */
 export function authErrorMessage(error: unknown): string {
   if (error instanceof Error && error.name === 'InvalidStateError') {

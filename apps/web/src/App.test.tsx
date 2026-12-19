@@ -30,6 +30,52 @@ describe('auth gate', () => {
   });
 });
 
+describe('first-time setup', () => {
+  async function submitToken(status: number, body: object) {
+    const { calls } = renderApp('/', ({ path }) =>
+      path === '/auth/passkey/register/options'
+        ? { status, body }
+        : { status: 401, body: { error: 'unauthorized' } },
+    );
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole('button', { name: 'Primera vez: configurar la cuenta' }),
+    );
+    const token = screen.getByLabelText('Token de configuración');
+    await user.type(token, 'abc-token');
+    await user.click(screen.getByRole('button', { name: 'Crear passkey' }));
+    return { calls, token };
+  }
+
+  it('keeps iOS from changing the token as it is typed', async () => {
+    const { token } = await submitToken(401, { error: 'unauthorized' });
+    expect(token.getAttribute('autocapitalize')).toBe('none');
+    expect(token.getAttribute('autocorrect')).toBe('off');
+    expect(token.getAttribute('spellcheck')).toBe('false');
+  });
+
+  it('says the account already exists, and how to get in, when the Owner exists', async () => {
+    const { calls } = await submitToken(409, { error: 'already_bootstrapped' });
+    expect(
+      await screen.findByText(
+        'La cuenta ya está configurada. Volvé e ingresá con tu passkey o con un código de recuperación.',
+      ),
+    ).toBeTruthy();
+    expect(calls.find((c) => c.path === '/auth/passkey/register/options')?.body).toMatchObject({
+      bootstrapToken: 'abc-token',
+    });
+  });
+
+  it('says the token does not match, or the server has no usable token, on a 401', async () => {
+    await submitToken(401, { error: 'unauthorized' });
+    expect(
+      await screen.findByText(
+        'El token no coincide, o el servidor no tiene un token de configuración válido (32 caracteres o más).',
+      ),
+    ).toBeTruthy();
+  });
+});
+
 describe('session', () => {
   it('goes back to sign-in when a request answers 401 mid-session', async () => {
     let signedIn = true;

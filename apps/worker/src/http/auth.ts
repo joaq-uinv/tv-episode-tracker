@@ -5,6 +5,7 @@ import {
   bootstrapAllowed,
   finishLogin,
   finishRegistration,
+  isBootstrapped,
   relyingPartyFor,
   startLogin,
   startRegistration,
@@ -95,7 +96,13 @@ auth.post('/passkey/register/options', async (c) => {
     return c.json(started);
   }
 
-  // Otherwise only the very first passkey, with the bootstrap token.
+  // Otherwise only the very first passkey, with the bootstrap token. Once the
+  // Owner exists, a token gets a clear 409 instead of a 401 that reads like a
+  // wrong token; that the app is already set up is no secret, and the token
+  // is not checked, so the answer says nothing about it.
+  if (body.bootstrapToken && (await isBootstrapped(db))) {
+    return c.json({ error: 'already_bootstrapped' }, 409);
+  }
   if (
     body.bootstrapToken &&
     (await bootstrapAllowed(db, c.env.BOOTSTRAP_TOKEN, body.bootstrapToken))
