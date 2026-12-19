@@ -78,9 +78,11 @@ export function catalogRepository(db: Db) {
     /**
      * Stores a Show and all its Episodes from the Catalog, computing each
      * Episode's effective air instant, and records in `episode_air_history`
-     * every stored Episode whose air instant changed. One D1 batch (one
+     * every stored Episode whose air instant changed, and every Episode new
+     * to a Show that already had Episodes (from no date, so an Episode
+     * listed after it Aired is still announced). One D1 batch (one
      * transaction): the history, the Show row and every Episode, sent as one
-     * JSON parameter, so a Show with hundreds of Episodes is still three
+     * JSON parameter, so a Show with hundreds of Episodes is still four
      * statements.
      */
     async saveShow(
@@ -141,10 +143,10 @@ export function catalogRepository(db: Db) {
         d1
           .prepare(
             `insert into episodes (show_id, tvmaze_id, season, number, name, air_date, airstamp,
-               air_precision, aired_at, runtime, is_special)
+               air_precision, aired_at, runtime, is_special, listed_at)
              select ?1, j.value ->> 't', j.value ->> 's', j.value ->> 'n', j.value ->> 'nm',
                j.value ->> 'd', j.value ->> 'st', j.value ->> 'p', j.value ->> 'a',
-               j.value ->> 'r', j.value ->> 'sp'
+               j.value ->> 'r', j.value ->> 'sp', ?3
              from json_each(?2) j where true
              on conflict (tvmaze_id) do update set
                season = excluded.season, number = excluded.number, name = excluded.name,
@@ -153,7 +155,18 @@ export function catalogRepository(db: Db) {
                runtime = excluded.runtime, is_special = excluded.is_special
              where episodes.show_id = excluded.show_id`,
           )
-          .bind(showId, payload),
+          .bind(showId, payload, now),
+        // Episodes just inserted, unless all of the Show's are (a first load records nothing).
+        d1
+          .prepare(
+            `insert into episode_air_history (episode_id, previous_aired_at, new_aired_at, detected_at)
+             select e.id, null, e.aired_at, ?2 from episodes e
+             where e.show_id = ?1 and e.listed_at = ?2 and e.aired_at is not null
+               and exists (select 1 from episodes o where o.show_id = ?1 and o.listed_at is not ?2)
+               and not exists (select 1 from episode_air_history h
+                 where h.episode_id = e.id and h.detected_at = ?2)`,
+          )
+          .bind(showId, now),
       ]);
     },
   };

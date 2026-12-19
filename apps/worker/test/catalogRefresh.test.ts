@@ -137,6 +137,13 @@ describe('catalogRefresh step', () => {
         newAiredAt: T0 + 10 * DAY,
         detectedAt: T0,
       }),
+      // A new Episode of a Show that had Episodes: from no date.
+      expect.objectContaining({
+        episodeId: eps[2]!.id,
+        previousAiredAt: null,
+        newAiredAt: T0 + 17 * DAY,
+        detectedAt: T0,
+      }),
     ]);
     const [state] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
     expect(state).toMatchObject({ cursor: null, lastSuccessAt: T0, consecutiveFailures: 0 });

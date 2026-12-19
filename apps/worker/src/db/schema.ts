@@ -191,6 +191,8 @@ export const episodes = sqliteTable(
     airedAt: integer('aired_at'),
     runtime: integer('runtime'),
     isSpecial: integer('is_special', { mode: 'boolean' }).notNull().default(false),
+    /** When this Episode was first stored (null: stored before this column existed). */
+    listedAt: integer('listed_at'),
   },
   (t) => [
     index('episodes_show_idx').on(t.showId, t.season, t.number),

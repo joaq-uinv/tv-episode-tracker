@@ -15,6 +15,7 @@ import {
   watchStates,
 } from '../src/db/schema';
 import { alertQueueRepository } from '../src/repositories/alertQueue';
+import { catalogRepository } from '../src/repositories/catalog';
 import { verifyCallback } from '../src/security/telegram';
 import { catalogRefresh } from '../src/services/scheduler/catalogRefresh';
 import {
@@ -359,6 +360,54 @@ describe('detectAired', () => {
     expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[ep], [ep2]]);
   });
 
+  it('announces an Episode the Catalog first lists after it Aired', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const repo = catalogRepository(db);
+    const [row] = await db.select().from(shows).where(eq(shows.id, s));
+    const catalogShow = {
+      tvmazeId: row!.tvmazeId,
+      tvdbId: null,
+      imdbId: null,
+      name: 'El Faro',
+      status: 'Running',
+      networkCountry: null,
+      networkTimeZone: null,
+      posterUrl: null,
+      backgroundUrl: null,
+      updatedAt: null,
+    };
+    const ep = (n: number, airstamp: string) => ({
+      tvmazeId: row!.tvmazeId + 50 + n,
+      season: 1,
+      number: n,
+      name: null,
+      airdate: airstamp.slice(0, 10),
+      airtime: airstamp.slice(11, 16),
+      airstamp,
+      runtime: null,
+      isSpecial: false,
+    });
+    const old = new Date(T - 7 * DAY).toISOString();
+    const late = new Date(T - HOUR).toISOString();
+    await repo.saveShow(s, catalogShow, [ep(1, old)], T - DAY); // the first load
+    await repo.saveShow(s, catalogShow, [ep(1, old), ep(2, late)], T); // a refresh lists ep 2
+    await repo.saveShow(s, catalogShow, [ep(1, old), ep(2, late)], T); // and is redone
+    await tick(T, [detectAired]); // first pass: the change belongs to the next window
+    await tick(T + 5 * MIN, [detectAired]);
+    const [listed] = await db
+      .select({ id: episodes.id })
+      .from(episodes)
+      .where(eq(episodes.tvmazeId, row!.tvmazeId + 52));
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[listed!.id]]);
+    const history = await db
+      .select()
+      .from(episodeAirHistory)
+      .where(eq(episodeAirHistory.episodeId, listed!.id));
+    expect(history).toHaveLength(1);
+  });
+
   it('pages through many Batches and resumes after the last one handled', async () => {
     const u = await user();
     const s = await show();
@@ -494,6 +543,27 @@ describe('deliverAlerts', () => {
     expect(await alertRow(none)).toMatchObject({ status: 'sent', externalMessageId: null });
   });
 
+  it('takes out an Episode moved back to the future, and alerts it again when it Airs', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const stays = await episode(s, T - HOUR, { number: 1 });
+    const moved = await episode(s, T - HOUR, { number: 2 });
+    const id = await pendingAlert(u.id, [stays, moved]);
+    // A refresh moved it a day later while the alert waited.
+    await db
+      .update(episodes)
+      .set({ airedAt: T + DAY })
+      .where(eq(episodes.id, moved));
+    await deliver(T);
+    expect(String(sends(tg)[0]?.body.text)).toMatch(/^📺 El Faro\nS01E01\n/);
+    expect((await alertRow(id)).status).toBe('sent');
+    // detectAired alerts it when it Airs.
+    await detectWindow(T + DAY - 5 * MIN, T + DAY);
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[stays], [moved]]);
+  });
+
   it('marks failed an alert whose chat refuses the bot, and goes on', async () => {
     const tg = fakeTelegram();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -536,7 +606,7 @@ describe('deliverAlerts', () => {
     [404, 'Not Found'],
     [400, 'Bad Request: message text is empty'],
   ])(
-    'fails the run on a %i that every alert would get, losing nothing',
+    'fails the run on a %i, losing nothing and holding back no other alert',
     async (status, description) => {
       const tg = fakeTelegram();
       const u = await user();
@@ -547,14 +617,24 @@ describe('deliverAlerts', () => {
       const ep = await episode(s, T - HOUR);
       const a = await pendingAlert(u.id, [ep]);
       const b = await pendingAlert(v.id, [ep]);
-      tg.failures.push({ status, description });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      // a refused; then, next tick, b sent and a refused again.
+      tg.failures.push({ status, description }, null, { status, description });
       expect(await deliver(T)).toMatchObject({ failed: ['deliverAlerts'] });
       expect(sends(tg)).toHaveLength(1);
-      expect(await alertRow(a)).toMatchObject({ status: 'pending', attempts: 0, deliverAfter: T });
+      // Retried later, behind the others, so it cannot hold them back.
+      expect(await alertRow(a)).toMatchObject({
+        status: 'pending',
+        attempts: 1,
+        deliverAfter: T + 5 * MIN,
+      });
       expect((await alertRow(b)).status).toBe('pending');
-      await deliver(T + 5 * MIN);
-      expect((await alertRow(a)).status).toBe('sent');
+      // Still refused: the run fails again, but b, now first, is sent.
+      expect(await deliver(T + 5 * MIN)).toMatchObject({ failed: ['deliverAlerts'] });
       expect((await alertRow(b)).status).toBe('sent');
+      expect(await alertRow(a)).toMatchObject({ status: 'pending', attempts: 2 });
+      await deliver(T + 15 * MIN);
+      expect((await alertRow(a)).status).toBe('sent');
     },
   );
 
@@ -712,6 +792,24 @@ describe('deliverAlerts', () => {
     for (const id of ids.slice(-3)) expect((await alertRow(id)).status).toBe('sent');
     await deliver(T + 5 * MIN);
     expect(sends(tg)).toHaveLength(MAX_SENDS_PER_TICK + 3);
+  });
+
+  it('sends only New Episode Alerts: other kinds come with their own items', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const ep = await episode(s, T - HOUR);
+    const [row] = await db
+      .insert(alerts)
+      .values({ userId: u.id, kind: 'postponement', deliverAfter: T })
+      .returning({ id: alerts.id });
+    await db
+      .insert(alertEpisodes)
+      .values({ alertId: row!.id, userId: u.id, episodeId: ep, kind: 'postponement' });
+    await deliver(T);
+    expect(sends(tg)).toHaveLength(0);
+    expect((await alertRow(row!.id)).status).toBe('pending');
   });
 
   it('sends nothing while the bot is not configured', async () => {

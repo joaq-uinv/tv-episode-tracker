@@ -21,8 +21,8 @@ const MAX_RETRIES_IN_A_ROW = 2;
 const RETRY_BASE_MS = 5 * 60_000;
 const RETRY_MAX_MS = 60 * 60_000;
 
-/** One alert: its message, then the query recording the outcome. */
-const SEND_COST = { fetches: 1, queries: 1 };
+/** One alert: its message, then the queries taking out moved Episodes and recording the outcome. */
+const SEND_COST = { fetches: 1, queries: 2 };
 /** A page: the due alerts and their Episodes. */
 const PAGE_COST = { fetches: 0, queries: 2 };
 const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEND_COST.queries };
@@ -33,15 +33,20 @@ const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEN
  * `sent` with the message id. A crash between the two resends it once
  * (at-least-once). An Episode Watched, or a Show no longer Watching, since
  * the alert was created is left out; an alert left with nothing is marked
- * sent without a message. Alerts of a User with no Linked Chat wait for one.
+ * sent without a message. An Episode a refresh moved back to the future, or
+ * to no date, is taken out of the alert, to be alerted when it Airs. Alerts
+ * of a User with no Linked Chat wait for one (an Episode that Airs while a
+ * User has none gets no alert: detection needs a Linked Chat).
  *
  * Outcomes of a send:
  * - Telegram refuses this chat (403, or a 400 saying the chat is gone): the
- *   alert is `failed`, and the run goes on.
+ *   alert is `failed`, for good (a User who blocked the bot misses what
+ *   Aired meanwhile), and the run goes on.
  * - A rate limit (429): the run stops cleanly; the rest wait for the next tick.
- * - Any other refusal (401 for a bad token, 404, our own 400): the run fails
- *   at that alert, which stays pending; nothing is lost, and the failures
- *   count towards the self-alert.
+ * - Any other refusal (401 for a bad token, 404, our own 400), or a message
+ *   that cannot be built: the alert is retried after a backoff, behind the
+ *   others, and the run fails there; nothing is lost, one bad alert cannot
+ *   hold back the rest, and the failures count towards the self-alert.
  * - A 5xx or a network error: the alert is retried after a backoff (Quiet
  *   Hours applied again) and the run goes on; two in a row mean Telegram is
  *   down, and the run fails there.
@@ -82,23 +87,29 @@ export const deliverAlerts: Step = {
       for (const alert of due) {
         if (sends >= MAX_SENDS_PER_TICK || !ctx.budget.has(SEND_COST)) return { cursor: last };
         if ((perChat.get(alert.chatId) ?? 0) >= MAX_SENDS_PER_CHAT) continue;
-        const episodes = byAlert.get(alert.id) ?? [];
-        if (episodes.length === 0) {
+        const all = byAlert.get(alert.id) ?? [];
+        const isAired = (e: AlertEpisode): e is AlertEpisode & { airedAt: number } =>
+          e.airedAt !== null && e.airedAt <= ctx.now;
+        const aired = all.filter(isAired);
+        const moved = all.filter((e) => !isAired(e)).map((e) => e.id);
+        // Moved back to the future (or to no date) since: alerted again when they Air.
+        if (moved.length > 0) await queue.release(alert.id, moved);
+        if (aired.length === 0) {
           await queue.finish(alert.id, 'sent', ctx.now, null);
           handled(alert.id);
           continue;
         }
-        const message = await newEpisodeAlert(
-          episodes,
-          alert.chatId,
-          secret,
-          alert.timeZone,
-          ctx.now,
-        );
         sends++;
         perChat.set(alert.chatId, (perChat.get(alert.chatId) ?? 0) + 1);
         let messageId: number | null;
         try {
+          const message = await newEpisodeAlert(
+            aired,
+            alert.chatId,
+            secret,
+            alert.timeZone,
+            ctx.now,
+          );
           messageId = await telegram.sendMessage(alert.chatId, message.text, message.keyboard);
           retriesInARow = 0;
         } catch (error) {
@@ -116,11 +127,14 @@ export const deliverAlerts: Step = {
             console.warn(JSON.stringify({ deliverAlerts: 'rate limited', alertId: alert.id }));
             return { cursor: last };
           }
-          if (outcome === 'broken' || ++retriesInARow >= MAX_RETRIES_IN_A_ROW) throw error;
+          if (outcome === 'transient' && ++retriesInARow >= MAX_RETRIES_IN_A_ROW) throw error;
           console.warn(JSON.stringify({ deliverAlerts: 'retry later', alertId: alert.id, why }));
           const retryAt = ctx.now + Math.min(RETRY_BASE_MS * 2 ** alert.attempts, RETRY_MAX_MS);
           await queue.retryLater(alert.id, deliverAfter(retryAt, alert));
           handled(alert.id);
+          // Moved behind the other alerts with a backoff, so it cannot block them; the run
+          // still fails, towards the self-alert.
+          if (outcome === 'broken') throw error;
           continue;
         }
         await queue.finish(alert.id, 'sent', ctx.now, messageId);

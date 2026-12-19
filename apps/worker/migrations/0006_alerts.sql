@@ -29,4 +29,5 @@ CREATE TABLE `alerts` (
 );
 --> statement-breakpoint
 CREATE INDEX `alerts_due_idx` ON `alerts` (`status`,`deliver_after`);--> statement-breakpoint
-CREATE INDEX `alerts_user_idx` ON `alerts` (`user_id`);
+CREATE INDEX `alerts_user_idx` ON `alerts` (`user_id`);--> statement-breakpoint
+ALTER TABLE `episodes` ADD `listed_at` integer;

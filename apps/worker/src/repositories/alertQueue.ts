@@ -74,7 +74,8 @@ export interface AlertEpisode {
   number: number;
   name: string | null;
   isSpecial: boolean;
-  airedAt: number;
+  /** Null, or later than the alert's delivery, when a refresh has moved it since. */
+  airedAt: number | null;
   airPrecision: 'exact' | 'date' | 'none';
 }
 
@@ -153,7 +154,7 @@ export function alertQueueRepository(d1: D1Database) {
     },
 
     /**
-     * Pending alerts due at `now`, oldest first, each with its own User's
+     * Pending New Episode Alerts due at `now`, oldest first, each with its own User's
      * Linked Chat; leaves out the chats in `skipChats`. An alert of a User
      * with no Linked Chat is not due: it waits for one.
      */
@@ -165,7 +166,7 @@ export function alertQueueRepository(d1: D1Database) {
            from alerts a
            join users u on u.id = a.user_id
            join telegram_links l on l.user_id = a.user_id
-           where a.status = 'pending' and a.deliver_after <= ?1
+           where a.status = 'pending' and a.kind = 'new_episode' and a.deliver_after <= ?1
              and l.chat_id not in (select value from json_each(?3))
            order by a.deliver_after, a.id limit ?2`,
         )
@@ -189,7 +190,6 @@ export function alertQueueRepository(d1: D1Database) {
            join episodes e on e.id = ae.episode_id
            join shows s on s.id = e.show_id
            where ae.alert_id in (select value from json_each(?1))
-             and e.aired_at is not null
              and exists (select 1 from tracked_shows t
                where t.user_id = ae.user_id and t.show_id = e.show_id and t.status = 'watching')
              and not exists (select 1 from watch_states w
@@ -199,6 +199,20 @@ export function alertQueueRepository(d1: D1Database) {
         .bind(JSON.stringify(alertIds))
         .all<Omit<AlertEpisode, 'isSpecial'> & { isSpecial: number }>();
       return results.map((r) => ({ ...r, isSpecial: r.isSpecial === 1 }));
+    },
+
+    /**
+     * Takes Episodes out of an alert, so they can be alerted again: a refresh
+     * moved them back to the future, or to no date, before it was sent.
+     */
+    async release(alertId: number, episodeIds: number[]): Promise<void> {
+      await d1
+        .prepare(
+          `delete from alert_episodes
+           where alert_id = ?1 and episode_id in (select value from json_each(?2))`,
+        )
+        .bind(alertId, JSON.stringify(episodeIds))
+        .run();
     },
 
     /** Records the outcome of one alert: sent (with the message, if one was sent) or failed. */
