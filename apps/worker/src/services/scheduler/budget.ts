@@ -41,6 +41,8 @@ export class Budget {
 
   private readonly clock: () => number;
   private readonly deadline: number;
+  /** Set by `meteredFetch` when a fetch's own timeout fires at the deadline. */
+  private deadlineAborted = false;
 
   constructor(
     private readonly limits: Required<Cost>,
@@ -48,6 +50,16 @@ export class Budget {
   ) {
     this.clock = time.clock ?? Date.now;
     this.deadline = time.deadline ?? Number.POSITIVE_INFINITY;
+  }
+
+  /** Whether a metered fetch was aborted by the tick's deadline. */
+  get cutByDeadline(): boolean {
+    return this.deadlineAborted;
+  }
+
+  /** Called by `meteredFetch` only. */
+  noteDeadlineAbort(): void {
+    this.deadlineAborted = true;
   }
 
   /** Milliseconds left before the deadline (0 once it has passed). */
@@ -114,6 +126,14 @@ export function meteredFetch(
     );
     const own = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const signal = own ? AbortSignal.any([own, timeout]) : timeout;
+    // The same signal also cancels the read of the body, after this returns:
+    // the budget remembers that the tick's deadline fired, so the dispatcher
+    // can tell that cut from a step's own timeout.
+    if (byDeadline) {
+      timeout.addEventListener('abort', () => {
+        if (!own?.aborted) budget.noteDeadlineAbort();
+      });
+    }
     try {
       return await base(input, { ...init, signal });
     } catch (error) {

@@ -133,8 +133,8 @@ const BOOKKEEPING_QUERIES = 4;
 export const TICK_DEADLINE_MS = 3 * 60_000;
 /**
  * A step that started with at least this much time left (the tick's
- * deadline less one fetch timeout: in practice, the first step to work in
- * the tick) and was cut by the deadline before any progress has a unit too
+ * deadline less one fetch timeout: the first step to work in the tick, or
+ * one after less than a fetch timeout of earlier work) and was cut by the deadline before any progress has a unit too
  * slow for any tick: a failure. A unit must finish well within this.
  */
 export const SLOW_UNIT_MS = TICK_DEADLINE_MS - FETCH_TIMEOUT_MS;
@@ -308,10 +308,10 @@ function budgetCut(error: unknown, budget: Budget): BudgetExhaustedError['resour
   let e: unknown = error;
   for (let depth = 0; typeof e === 'object' && e !== null && depth < 10; depth++) {
     if (e instanceof BudgetExhaustedError) return e.resource;
-    // Only `AbortSignal.timeout` rejects with a TimeoutError; past the
-    // deadline it is the metered fetch's own timeout (here, cancelling the
-    // read of a body). Unverified on a real body read: see the plan.
-    if ((e as { name?: unknown }).name === 'TimeoutError' && budget.remainingMs() <= 0) {
+    // A metered fetch's deadline signal also cancels the read of its body,
+    // after the fetch returned. Counted only when that signal did fire; that
+    // workerd then rejects with a TimeoutError is unverified: see the plan.
+    if ((e as { name?: unknown }).name === 'TimeoutError' && budget.cutByDeadline) {
       return 'time';
     }
     e = (e as { cause?: unknown }).cause;

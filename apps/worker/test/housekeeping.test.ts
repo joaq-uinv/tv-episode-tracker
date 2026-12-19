@@ -1,6 +1,6 @@
 import { inArray, sql } from 'drizzle-orm';
 import { env } from 'cloudflare:workers';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db/client';
 import {
   appliedOps,
@@ -201,8 +201,17 @@ describe('housekeeping step', () => {
           )
       )[0]?.n ?? 0;
 
-    await tick(now);
+    const warned: unknown[] = [];
+    const spy = vi.spyOn(console, 'warn').mockImplementation((line: unknown) => {
+      warned.push(line);
+    });
+    try {
+      await tick(now);
+    } finally {
+      spy.mockRestore();
+    }
     expect(await left()).toBe(PURGE_LIMIT);
+    expect(String(warned[0])).toContain('backlog left');
     const [state] = await db
       .select()
       .from(jobState)

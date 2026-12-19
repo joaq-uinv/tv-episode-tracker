@@ -646,14 +646,21 @@ describe('dispatcher, after review run 3', () => {
   it('treats a response body cut off at the deadline as out of budget', async () => {
     const name = unique('slow-body');
     let clockNow = t0;
-    // The headers arrive; the body read outlasts the tick's deadline.
-    const fake: typeof fetch = () =>
+    // The headers arrive; the body read outlasts the tick's deadline, and
+    // fails with the reason of the signal the metered fetch passed.
+    const fake: typeof fetch = (_input, init) =>
       Promise.resolve(
         new Response(
           new ReadableStream({
             pull(controller) {
-              clockNow = t0 + TICK_DEADLINE_MS;
-              controller.error(new DOMException('deadline', 'TimeoutError'));
+              const signal = init!.signal!;
+              return new Promise<void>((resolve) => {
+                signal.addEventListener('abort', () => {
+                  clockNow = t0 + TICK_DEADLINE_MS;
+                  controller.error(signal.reason);
+                  resolve();
+                });
+              });
             },
           }),
         ),
@@ -664,6 +671,7 @@ describe('dispatcher, after review run 3', () => {
       unitCost: { fetches: 1 },
       async run(ctx) {
         ctx.progress('1'); // a unit already done: the cut is not a slow unit
+        clockNow = t0 + TICK_DEADLINE_MS - 20; // 20 ms left: the fetch's timeout is the deadline
         await tvmazeProvider(ctx.fetch).search('uno');
         return { cursor: null };
       },
@@ -785,6 +793,22 @@ describe('dispatcher, after review run 4', () => {
     // Not the metered fetch's timeout: an abort of the step's own.
     const r2 = await tick([step], t0, { clock: () => clockNow });
     expect(r2).toMatchObject({ ran: [], failed: [aborted] });
+
+    // Nor a timeout of the step's own, though it has the same name.
+    clockNow = t0;
+    const ownTimeout = unique('own-timeout');
+    const step3: Step = {
+      name: ownTimeout,
+      everyMs: 0,
+      unitCost: {},
+      run: ({ progress }) => {
+        progress('1');
+        clockNow = t0 + TICK_DEADLINE_MS;
+        return Promise.reject(new DOMException('my own timer', 'TimeoutError'));
+      },
+    };
+    const r3 = await tick([step3], t0, { clock: () => clockNow });
+    expect(r3).toMatchObject({ ran: [], failed: [ownTimeout] });
   });
 });
 

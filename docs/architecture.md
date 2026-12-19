@@ -196,7 +196,7 @@ Cron: `*/5 * * * *`. The dispatcher runs, in priority order:
 | 5. `catalogRefresh` | hourly + on demand | `GET /updates/shows?since=day` once; for each tracked Show whose TVmaze `updated` > ours, `GET /shows/:id` plus `GET /shows/:id/episodes?specials=1` (two subrequests per Show, since `embed=episodes` leaves Specials out; cursor across ticks). Recompute `aired_at`; record changes in `episode_air_history`; if an already-alerted Episode moved later → `postponement` alert. Shows that are tracked but not yet refreshed in 24 h are refreshed regardless. |
 | 6. `traktReconcile` | daily 05:00 ART per User | `GET /sync/watched/shows` (paginated if needed) and diff (ADR 0004). |
 | 7. `weeklyDigest` | Mondays 09:00 per User TZ | Create a `digest` alert. |
-| 8. `housekeeping` | daily | Purge expired sessions and WebAuthn challenges, link codes a day past expiry, `rate_limits` rows a day old, `telegram_updates` after 7 days, `applied_ops` after 30 days: one D1 batch per unit, at most 200 rows per table, repeated while a table had a full batch, at most 5 batches a day (each purged time column is indexed). |
+| 8. `housekeeping` | daily | Purge expired sessions and WebAuthn challenges, link codes a day past expiry, `rate_limits` rows a day old, `telegram_updates` after 7 days, `applied_ops` after 30 days: one D1 batch per unit, at most 200 rows per table, repeated while a table had a full batch, at most 5 batches a day, logging the counts when that cap leaves rows behind (each purged time column is indexed, at one more write per insert). |
 
 After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a step's 3rd consecutive failure enqueue a `system` alert to the Owner (rate-limited to 1/hour/job).
 

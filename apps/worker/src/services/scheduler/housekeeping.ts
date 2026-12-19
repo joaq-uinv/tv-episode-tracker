@@ -6,8 +6,11 @@ const UNIT = { queries: 1 };
 
 /**
  * Purges per daily pass. With `PURGE_LIMIT` rows per table, a pass deletes at
- * most 6 × 200 × 5 = 6,000 rows, far inside the free tier's daily writes; a
- * larger backlog is worked off over the following days.
+ * most 1,000 rows per table, 6,000 in all: about 19,000 D1 row writes with
+ * the index entries, a fifth of the free tier's daily writes. A pass that
+ * ends at this cap logs the counts: a table growing faster than 1,000 rows
+ * a day (e.g. `rate_limits` under a flood of distinct clients) is not
+ * worked off, which `hit()` tolerates, since it resets expired windows.
  */
 export const MAX_PURGES_PER_PASS = 5;
 
@@ -30,7 +33,11 @@ export const housekeeping: Step = {
       const deleted = await repo.purge(ctx.now);
       purges++;
       const more = Object.values(deleted).some((n) => n >= PURGE_LIMIT);
-      if (!more || purges >= MAX_PURGES_PER_PASS) return { cursor: null };
+      if (!more) return { cursor: null };
+      if (purges >= MAX_PURGES_PER_PASS) {
+        console.warn(JSON.stringify({ housekeeping: 'backlog left', lastPurge: deleted }));
+        return { cursor: null };
+      }
       ctx.progress(String(purges));
     }
     return { cursor: String(purges) };
