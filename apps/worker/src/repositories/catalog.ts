@@ -1,7 +1,7 @@
 import { airedAt } from '@tet/shared';
-import { asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, gt, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
-import { episodes, shows } from '../db/schema';
+import { episodes, shows, trackedShows } from '../db/schema';
 import type { CatalogEpisode, CatalogShow, CatalogShowSummary } from '../providers/catalog';
 
 /**
@@ -57,10 +57,50 @@ export function catalogRepository(db: Db) {
     },
 
     /**
+     * Tracked Shows after `afterId`, in id order, for the `catalogRefresh`
+     * step (architecture §8). Reads `tracked_shows` only to ask whether
+     * anyone tracks a Show; it returns Catalog fields, never user data
+     * (architecture §5).
+     */
+    refreshCandidates(
+      afterId: number,
+      limit: number,
+    ): Promise<Pick<ShowRow, 'id' | 'tvmazeId' | 'catalogUpdatedAt' | 'refreshedAt'>[]> {
+      return db
+        .select({
+          id: shows.id,
+          tvmazeId: shows.tvmazeId,
+          catalogUpdatedAt: shows.catalogUpdatedAt,
+          refreshedAt: shows.refreshedAt,
+        })
+        .from(shows)
+        .where(
+          and(
+            gt(shows.id, afterId),
+            exists(
+              db
+                .select({ one: sql`1` })
+                .from(trackedShows)
+                .where(eq(trackedShows.showId, shows.id)),
+            ),
+          ),
+        )
+        .orderBy(asc(shows.id))
+        .limit(limit);
+    },
+
+    /** Records a refresh attempt that found nothing to store. */
+    async markRefreshed(showId: number, now: number): Promise<void> {
+      await db.update(shows).set({ refreshedAt: now }).where(eq(shows.id, showId));
+    },
+
+    /**
      * Stores a Show and all its Episodes from the Catalog, computing each
-     * Episode's effective air instant. One D1 batch: the Show row and every
-     * Episode (sent as one JSON parameter, so a Show with hundreds of
-     * Episodes is still two statements).
+     * Episode's effective air instant, and records in `episode_air_history`
+     * every stored Episode whose air instant changed. One D1 batch (one
+     * transaction): the history, the Show row and every Episode, sent as one
+     * JSON parameter, so a Show with hundreds of Episodes is still three
+     * statements.
      */
     async saveShow(
       showId: number,
@@ -84,7 +124,18 @@ export function catalogRepository(db: Db) {
         };
       });
       const d1 = db.$client;
+      const payload = JSON.stringify(eps);
       await d1.batch([
+        // Before the upsert, which overwrites the old instants.
+        d1
+          .prepare(
+            `insert into episode_air_history (episode_id, previous_aired_at, new_aired_at, detected_at)
+             select e.id, e.aired_at, j.value ->> 'a', ?3
+             from json_each(?2) j
+             join episodes e on e.tvmaze_id = j.value ->> 't' and e.show_id = ?1
+             where e.aired_at is not (j.value ->> 'a')`,
+          )
+          .bind(showId, payload, now),
         d1
           .prepare(
             `update shows set tvdb_id = ?, imdb_id = ?, name = ?, status = ?, network_country = ?,
@@ -121,7 +172,7 @@ export function catalogRepository(db: Db) {
                runtime = excluded.runtime, is_special = excluded.is_special
              where episodes.show_id = excluded.show_id`,
           )
-          .bind(showId, JSON.stringify(eps)),
+          .bind(showId, payload),
       ]);
     },
   };

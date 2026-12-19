@@ -1,0 +1,233 @@
+import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { env } from 'cloudflare:workers';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDb } from '../src/db/client';
+import {
+  episodeAirHistory,
+  episodes,
+  jobState,
+  shows,
+  trackedShows,
+  users,
+} from '../src/db/schema';
+import { tvmazeProvider } from '../src/providers/tvmaze';
+import { catalogRepository } from '../src/repositories/catalog';
+import { catalogRefresh, MAX_SHOWS_PER_TICK } from '../src/services/scheduler/catalogRefresh';
+import { runTick, type TickOptions } from '../src/services/scheduler/dispatcher';
+import { housekeeping } from '../src/services/scheduler/housekeeping';
+import { STEPS } from '../src/services/scheduler/steps';
+import { fakeTvmaze, tvEpisode, tvShow, type FakeTvmaze } from './tvmaze';
+
+const db = createDb(env.DB);
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const T0 = Date.UTC(2027, 2, 1, 12);
+
+let fake: FakeTvmaze;
+let userId: string;
+let tvmazeBase = 900_000;
+
+function tick(now: number, opts: Partial<TickOptions> = {}) {
+  return runTick(env.DB, [catalogRefresh], {
+    now,
+    clock: () => now,
+    limits: { fetches: 40, queries: 40 },
+    lockKey: `lock-${crypto.randomUUID()}`,
+    ...opts,
+  });
+}
+
+/** A Show in the Catalog and in the fake TVmaze, loaded at `loadedAt`; tracked unless told. */
+async function seedShow(opts: { loadedAt: number; tracked?: boolean; episodes?: unknown[] }) {
+  const tvmazeId = (tvmazeBase += 10);
+  const eps = opts.episodes ?? [tvEpisode(tvmazeId + 1, 1, 1, 3, T0)];
+  const show = tvShow(tvmazeId, `Serie ${tvmazeId}`);
+  fake.shows.set(tvmazeId, { show, episodes: eps });
+  const repo = catalogRepository(db);
+  const ids = await repo.saveSummaries([
+    { tvmazeId, name: show.name, premiered: null, network: null, posterUrl: null },
+  ]);
+  const id = ids.get(tvmazeId)!;
+  const loaded = await tvmazeProvider().show(tvmazeId);
+  await repo.saveShow(id, loaded!.show, loaded!.episodes, opts.loadedAt);
+  if (opts.tracked !== false) {
+    await db.insert(trackedShows).values({ userId, showId: id, status: 'watching' });
+  }
+  fake.calls.length = 0;
+  return { id, tvmazeId };
+}
+
+const refreshedAt = async (id: number) =>
+  (await db.select({ r: shows.refreshedAt }).from(shows).where(eq(shows.id, id)))[0]?.r;
+
+beforeEach(async () => {
+  // One file, one database: start every test from no tracked Shows and no pass.
+  await db.delete(trackedShows);
+  await db.delete(jobState).where(eq(jobState.job, 'catalogRefresh'));
+  userId = `user-${crypto.randomUUID()}`;
+  await db.insert(users).values({ id: userId, displayName: 'U' });
+  fake = fakeTvmaze();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('catalogRefresh step', () => {
+  it('is registered before housekeeping, as architecture §8 orders them', () => {
+    expect(STEPS).toEqual([catalogRefresh, housekeeping]);
+  });
+
+  it('refreshes tracked Shows TVmaze lists as updated, and records changed air times', async () => {
+    const changed = await seedShow({
+      loadedAt: T0 - HOUR,
+      episodes: [tvEpisode(1, 1, 1, 3, T0), tvEpisode(2, 1, 2, 10, T0)].map((e, i) => ({
+        ...e,
+        id: tvmazeBase + 11 + i,
+      })),
+    });
+    const quiet = await seedShow({ loadedAt: T0 - HOUR });
+    const untracked = await seedShow({ loadedAt: T0 - HOUR, tracked: false });
+
+    // TVmaze moved episode 1 a week later, kept episode 2, and added episode 3.
+    const entry = fake.shows.get(changed.tvmazeId)!;
+    const [e1, e2] = entry.episodes as ReturnType<typeof tvEpisode>[];
+    entry.episodes = [
+      tvEpisode(e1!.id, 1, 1, 10, T0),
+      e2,
+      tvEpisode(changed.tvmazeId + 50, 1, 3, 17, T0),
+    ];
+    entry.show = tvShow(changed.tvmazeId, 'Serie', { updated: 1_765_000_000 + 60 });
+    fake.updates = {
+      [changed.tvmazeId]: 1_765_000_000 + 60,
+      [quiet.tvmazeId]: 1_765_000_000, // not newer than our copy
+      [untracked.tvmazeId]: 1_765_000_000 + 60,
+    };
+
+    const r = await tick(T0);
+    expect(r).toMatchObject({ ran: ['catalogRefresh'], failed: [] });
+    expect(fake.calls).toEqual([
+      '/updates/shows?since=day',
+      `/shows/${changed.tvmazeId}`,
+      `/shows/${changed.tvmazeId}/episodes?specials=1`,
+    ]);
+    expect(await refreshedAt(changed.id)).toBe(T0);
+    expect(await refreshedAt(quiet.id)).toBe(T0 - HOUR);
+    expect(await refreshedAt(untracked.id)).toBe(T0 - HOUR);
+
+    const eps = await db
+      .select()
+      .from(episodes)
+      .where(eq(episodes.showId, changed.id))
+      .orderBy(asc(episodes.number));
+    expect(eps.map((e) => e.number)).toEqual([1, 2, 3]);
+    const history = await db
+      .select()
+      .from(episodeAirHistory)
+      .where(
+        inArray(
+          episodeAirHistory.episodeId,
+          eps.map((e) => e.id),
+        ),
+      );
+    expect(history).toEqual([
+      expect.objectContaining({
+        episodeId: eps[0]!.id,
+        previousAiredAt: T0 + 3 * DAY,
+        newAiredAt: T0 + 10 * DAY,
+        detectedAt: T0,
+      }),
+    ]);
+    const [state] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
+    expect(state).toMatchObject({ cursor: null, lastSuccessAt: T0, consecutiveFailures: 0 });
+  });
+
+  it('refreshes a tracked Show last refreshed 24 h ago even if TVmaze does not list it', async () => {
+    const stale = await seedShow({ loadedAt: T0 - DAY });
+    const fresh = await seedShow({ loadedAt: T0 - DAY + 1 });
+    await tick(T0);
+    expect(await refreshedAt(stale.id)).toBe(T0);
+    expect(await refreshedAt(fresh.id)).toBe(T0 - DAY + 1);
+    // An unchanged refresh records no history.
+    const eps = await db
+      .select({ id: episodes.id })
+      .from(episodes)
+      .where(eq(episodes.showId, stale.id));
+    const history = await db
+      .select({ n: sql<number>`count(*)` })
+      .from(episodeAirHistory)
+      .where(
+        inArray(
+          episodeAirHistory.episodeId,
+          eps.map((e) => e.id),
+        ),
+      );
+    expect(history[0]?.n).toBe(0);
+  });
+
+  it(`refreshes at most ${MAX_SHOWS_PER_TICK} Shows a tick and resumes after the last one`, async () => {
+    const seeded = [];
+    for (let i = 0; i < MAX_SHOWS_PER_TICK + 2; i++)
+      seeded.push(await seedShow({ loadedAt: T0 - DAY }));
+    const r1 = await tick(T0);
+    expect(r1.ran).toEqual(['catalogRefresh']);
+    expect(fake.calls).toHaveLength(1 + 2 * MAX_SHOWS_PER_TICK);
+    const [mid] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
+    expect(mid).toMatchObject({
+      cursor: String(seeded[MAX_SHOWS_PER_TICK - 1]!.id),
+      passStartedAt: T0,
+    });
+
+    fake.calls.length = 0;
+    await tick(T0 + 5 * 60_000);
+    expect(fake.calls).toHaveLength(1 + 2 * 2);
+    for (const s of seeded.slice(MAX_SHOWS_PER_TICK))
+      expect(await refreshedAt(s.id)).toBe(T0 + 5 * 60_000);
+    const [done] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
+    expect(done).toMatchObject({ cursor: null, passStartedAt: null, lastSuccessAt: T0 });
+  });
+
+  it('stops before a Show the budget cannot cover, and goes on next tick', async () => {
+    const a = await seedShow({ loadedAt: T0 - DAY });
+    const b = await seedShow({ loadedAt: T0 - DAY });
+    // The updates list and one Show: three fetches.
+    const r = await tick(T0, { limits: { fetches: 3, queries: 40 } });
+    expect(r).toMatchObject({ ran: ['catalogRefresh'], failed: [] });
+    expect(await refreshedAt(a.id)).toBe(T0);
+    expect(await refreshedAt(b.id)).toBe(T0 - DAY);
+    await tick(T0 + 5 * 60_000);
+    expect(await refreshedAt(b.id)).toBe(T0 + 5 * 60_000);
+  });
+
+  it('keeps a Show TVmaze no longer has, and retries it a day later rather than every hour', async () => {
+    const gone = await seedShow({ loadedAt: T0 - DAY });
+    fake.shows.delete(gone.tvmazeId);
+    const r = await tick(T0);
+    expect(r).toMatchObject({ ran: ['catalogRefresh'], failed: [] });
+    expect(await refreshedAt(gone.id)).toBe(T0);
+    const eps = await db.select().from(episodes).where(eq(episodes.showId, gone.id));
+    expect(eps).toHaveLength(1);
+    fake.calls.length = 0;
+    await tick(T0 + HOUR);
+    expect(fake.calls).toEqual(['/updates/shows?since=day']);
+  });
+
+  it('runs hourly, and counts a TVmaze outage as a failure', async () => {
+    await seedShow({ loadedAt: T0 - DAY });
+    expect((await tick(T0)).ran).toEqual(['catalogRefresh']);
+    expect((await tick(T0 + HOUR - 1)).ran).toEqual([]);
+    fake.status = 503;
+    const r = await tick(T0 + HOUR);
+    expect(r).toMatchObject({ ran: [], failed: ['catalogRefresh'] });
+    const [state] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
+    expect(state?.lastError).toContain('TVmaze answered 503');
+  });
+});
+
+describe('catalogRefresh with nothing tracked', () => {
+  it('completes its pass without calling TVmaze', async () => {
+    const r = await tick(T0 + 30 * DAY);
+    expect(r).toMatchObject({ ran: ['catalogRefresh'], failed: [] });
+    expect(fake.calls).toEqual([]);
+  });
+});
