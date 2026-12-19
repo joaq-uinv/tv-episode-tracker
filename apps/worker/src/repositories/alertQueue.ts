@@ -11,16 +11,22 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * An Episode counts as Aired in the window `(lo, hi]` when its instant is in
- * it, or when a Catalog refresh in the window moved it into the past from
- * the future or from no date (so an Episode dated late, or moved earlier
- * than the window, is still announced), unless that instant is over a week
- * older than the change. Specials never alert (spec FR-23).
+ * it, or when a Catalog refresh moved it into the past from the future or
+ * from no date (so an Episode dated late, or moved earlier than the window,
+ * is still announced), unless that instant is over a week older than the
+ * change. Specials never alert (spec FR-23).
+ *
+ * Changes are taken from `[lo, hi)`, not `(lo, hi]`: a refresh stamps them
+ * with its tick time, and `catalogRefresh` runs after `detectAired` in a
+ * tick, so a change stamped with the tick time `hi` may come after this
+ * window closed; the next window, from `lo = hi`, takes it. Consecutive
+ * windows still cover every instant once.
  */
 const IN_WINDOW = `
   e.is_special = 0 and e.aired_at is not null and e.aired_at <= ?2 and (
     e.aired_at > ?1 or e.id in (
       select h.episode_id from episode_air_history h
-      where h.detected_at > ?1 and h.detected_at <= ?2
+      where h.detected_at >= ?1 and h.detected_at < ?2
         and (h.previous_aired_at is null or h.previous_aired_at > ?1)
         and h.new_aired_at > h.detected_at - ${7 * DAY_MS}
     )
@@ -51,9 +57,12 @@ export interface DueAlert {
   id: number;
   /** Earlier tries that Telegram failed for, for the backoff. */
   attempts: number;
-  /** The Linked Chat, or null when the User has none any more. */
-  chatId: number | null;
+  /** The User's Linked Chat. */
+  chatId: number;
+  /** The User's Quiet Hours, applied again when a send is retried later. */
   timeZone: string;
+  quietStart: string;
+  quietEnd: string;
 }
 
 export interface AlertEpisode {
@@ -125,7 +134,8 @@ export function alertQueueRepository(d1: D1Database) {
               `insert into alerts (user_id, kind, deliver_after) values (?1, 'new_episode', ?2)`,
             )
             .bind(a.userId, a.deliverAfter),
-          // The alert just inserted has the highest id (AUTOINCREMENT, one transaction).
+          // The alert just inserted has the highest id: AUTOINCREMENT, and a D1 batch is
+          // one transaction with a single writer. Do not copy this outside a batch.
           d1
             .prepare(
               `insert into alert_episodes (alert_id, user_id, episode_id, kind)
@@ -142,18 +152,24 @@ export function alertQueueRepository(d1: D1Database) {
       );
     },
 
-    /** Pending alerts due at `now`, oldest first. */
-    async due(now: number, limit: number): Promise<DueAlert[]> {
+    /**
+     * Pending alerts due at `now`, oldest first, each with its own User's
+     * Linked Chat; leaves out the chats in `skipChats`. An alert of a User
+     * with no Linked Chat is not due: it waits for one.
+     */
+    async due(now: number, limit: number, skipChats: number[] = []): Promise<DueAlert[]> {
       const { results } = await d1
         .prepare(
-          `select a.id, a.attempts, l.chat_id as chatId, u.time_zone as timeZone
+          `select a.id, a.attempts, l.chat_id as chatId, u.time_zone as timeZone,
+             u.quiet_start as quietStart, u.quiet_end as quietEnd
            from alerts a
            join users u on u.id = a.user_id
-           left join telegram_links l on l.user_id = a.user_id
+           join telegram_links l on l.user_id = a.user_id
            where a.status = 'pending' and a.deliver_after <= ?1
+             and l.chat_id not in (select value from json_each(?3))
            order by a.deliver_after, a.id limit ?2`,
         )
-        .bind(now, limit)
+        .bind(now, limit, JSON.stringify(skipChats))
         .all<DueAlert>();
       return results;
     },

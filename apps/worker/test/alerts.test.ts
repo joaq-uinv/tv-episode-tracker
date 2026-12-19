@@ -17,7 +17,11 @@ import {
 import { alertQueueRepository } from '../src/repositories/alertQueue';
 import { verifyCallback } from '../src/security/telegram';
 import { catalogRefresh } from '../src/services/scheduler/catalogRefresh';
-import { deliverAlerts, MAX_SENDS_PER_TICK } from '../src/services/scheduler/deliverAlerts';
+import {
+  deliverAlerts,
+  MAX_SENDS_PER_CHAT,
+  MAX_SENDS_PER_TICK,
+} from '../src/services/scheduler/deliverAlerts';
 import { detectAired, FIRST_WINDOW_MS } from '../src/services/scheduler/detectAired';
 import { runTick, type Step, type TickOptions } from '../src/services/scheduler/dispatcher';
 import { housekeeping } from '../src/services/scheduler/housekeeping';
@@ -323,6 +327,38 @@ describe('detectAired', () => {
     expect(got.sort((a, b) => a - b)).toEqual([fromNone, fromFuture].sort((a, b) => a - b));
   });
 
+  it('takes a change a Catalog refresh stamped with the closing tick time in the next window', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    // catalogRefresh runs after detectAired in a tick, stamping the tick time.
+    const ep = await episode(s, T - DAY);
+    await db
+      .insert(episodeAirHistory)
+      .values({ episodeId: ep, previousAiredAt: null, newAiredAt: T - DAY, detectedAt: T });
+    await detectWindow(T - 5 * MIN, T);
+    expect(await alertsOf(u.id)).toHaveLength(0);
+    await tick(T + 5 * MIN); // the next pass: (T, T + 5 min]
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[ep]]);
+    await tick(T + 10 * MIN);
+    expect(await alertsOf(u.id)).toHaveLength(1);
+  });
+
+  it('restarts the pass from a cursor it cannot read, creating nothing twice', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const ep = await episode(s, T - MIN);
+    await detectWindow(T - 5 * MIN, T);
+    await db
+      .update(jobState)
+      .set({ cursor: 'garbage', passStartedAt: T, lastSuccessAt: T - 5 * MIN })
+      .where(eq(jobState.job, 'detectAired'));
+    const ep2 = await episode(s, T - 30_000);
+    await tick(T + 5 * MIN);
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[ep], [ep2]]);
+  });
+
   it('pages through many Batches and resumes after the last one handled', async () => {
     const u = await user();
     const s = await show();
@@ -458,24 +494,82 @@ describe('deliverAlerts', () => {
     expect(await alertRow(none)).toMatchObject({ status: 'sent', externalMessageId: null });
   });
 
-  it('marks failed an alert whose User has no Linked Chat or blocked the bot, and goes on', async () => {
+  it('marks failed an alert whose chat refuses the bot, and goes on', async () => {
     const tg = fakeTelegram();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const gone = await user();
     const blocked = await user();
+    const gone = await user();
     const fine = await user();
     const s = await show();
-    for (const x of [gone, blocked, fine]) await track(x.id, s);
+    for (const x of [blocked, gone, fine]) await track(x.id, s);
     const ep = await episode(s, T - HOUR);
-    const a = await pendingAlert(gone.id, [ep]);
-    const b = await pendingAlert(blocked.id, [ep]);
+    const a = await pendingAlert(blocked.id, [ep]);
+    const b = await pendingAlert(gone.id, [ep]);
     const c = await pendingAlert(fine.id, [ep]);
-    await db.delete(telegramLinks).where(eq(telegramLinks.userId, gone.id));
-    tg.failures.push({ status: 403, description: 'Forbidden: bot was blocked by the user' });
+    tg.failures.push(
+      { status: 403, description: 'Forbidden: bot was blocked by the user' },
+      { status: 400, description: 'Bad Request: chat not found' },
+    );
     expect(await deliver(T)).toMatchObject({ ran: ['deliverAlerts'], failed: [] });
     expect((await alertRow(a)).status).toBe('failed');
     expect((await alertRow(b)).status).toBe('failed');
     expect((await alertRow(c)).status).toBe('sent');
+  });
+
+  it('keeps the alerts of a User with no Linked Chat until they link one', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const id = await pendingAlert(u.id, [await episode(s, T - HOUR)]);
+    await db.delete(telegramLinks).where(eq(telegramLinks.userId, u.id));
+    await deliver(T);
+    expect(sends(tg)).toHaveLength(0);
+    expect((await alertRow(id)).status).toBe('pending');
+    await db.insert(telegramLinks).values({ userId: u.id, chatId: u.chatId });
+    await deliver(T + 5 * MIN);
+    expect((await alertRow(id)).status).toBe('sent');
+  });
+
+  it.each([
+    [401, 'Unauthorized'],
+    [404, 'Not Found'],
+    [400, 'Bad Request: message text is empty'],
+  ])(
+    'fails the run on a %i that every alert would get, losing nothing',
+    async (status, description) => {
+      const tg = fakeTelegram();
+      const u = await user();
+      const v = await user();
+      const s = await show();
+      await track(u.id, s);
+      await track(v.id, s);
+      const ep = await episode(s, T - HOUR);
+      const a = await pendingAlert(u.id, [ep]);
+      const b = await pendingAlert(v.id, [ep]);
+      tg.failures.push({ status, description });
+      expect(await deliver(T)).toMatchObject({ failed: ['deliverAlerts'] });
+      expect(sends(tg)).toHaveLength(1);
+      expect(await alertRow(a)).toMatchObject({ status: 'pending', attempts: 0, deliverAfter: T });
+      expect((await alertRow(b)).status).toBe('pending');
+      await deliver(T + 5 * MIN);
+      expect((await alertRow(a)).status).toBe('sent');
+      expect((await alertRow(b)).status).toBe('sent');
+    },
+  );
+
+  it('retries a failed send no earlier than the end of the User’s Quiet Hours', async () => {
+    const tg = fakeTelegram();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const day = new Date(T);
+    const before = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 2, 58); // 23:58 local
+    const u = await user({ quiet: ['00:00', '08:00'] });
+    const s = await show();
+    await track(u.id, s);
+    const id = await pendingAlert(u.id, [await episode(s, before - HOUR)], before);
+    tg.failNext = true;
+    await deliver(before);
+    expect((await alertRow(id)).deliverAfter).toBe(before + 2 * MIN + 8 * HOUR);
   });
 
   it('retries a Telegram failure later, with a backoff, and goes on with the next alert', async () => {
@@ -556,22 +650,61 @@ describe('deliverAlerts', () => {
     const a = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 1 })]);
     const b = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 2 })]);
     tg.failures.push({ status: 429, description: 'Too Many Requests: retry after 5' });
-    expect(await deliver(T)).toMatchObject({ failed: ['deliverAlerts'] });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Not a failure: the rest wait for the next tick.
+    expect(await deliver(T)).toMatchObject({ ran: ['deliverAlerts'], failed: [] });
     expect(sends(tg)).toHaveLength(1);
     expect(await alertRow(a)).toMatchObject({ status: 'pending', attempts: 0, deliverAfter: T });
     expect((await alertRow(b)).status).toBe('pending');
+    await deliver(T + 5 * MIN);
+    expect((await alertRow(a)).status).toBe('sent');
+  });
+
+  it(`sends at most ${MAX_SENDS_PER_CHAT} messages to one chat a tick, and goes on with others`, async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const v = await user();
+    const s = await show();
+    await track(u.id, s);
+    await track(v.id, s);
+    const mine = [];
+    for (let n = 0; n < MAX_SENDS_PER_CHAT + 2; n++) {
+      mine.push(await pendingAlert(u.id, [await episode(s, T - HOUR, { number: n + 1 })]));
+    }
+    const other = await pendingAlert(v.id, [await episode(s, T - HOUR, { number: 99 })]);
+    await deliver(T);
+    expect(sends(tg).filter((c) => c.body.chat_id === u.chatId)).toHaveLength(MAX_SENDS_PER_CHAT);
+    expect((await alertRow(other)).status).toBe('sent');
+    await deliver(T + 5 * MIN);
+    for (const id of mine) expect((await alertRow(id)).status).toBe('sent');
+  });
+
+  it('reaches a newer alert of another chat behind a full page of a capped chat', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const v = await user();
+    const s = await show();
+    await track(u.id, s);
+    await track(v.id, s);
+    for (let n = 0; n < 25; n++) {
+      await pendingAlert(u.id, [await episode(s, T - HOUR, { number: n + 1 })], T - HOUR);
+    }
+    const other = await pendingAlert(v.id, [await episode(s, T - HOUR, { number: 99 })]);
+    const r = await deliver(T);
+    expect(r).toMatchObject({ ran: ['deliverAlerts'], failed: [] });
+    expect((await alertRow(other)).status).toBe('sent');
+    expect(sends(tg)).toHaveLength(MAX_SENDS_PER_CHAT + 1);
   });
 
   it(`sends at most ${MAX_SENDS_PER_TICK} messages a tick, oldest first`, async () => {
     const tg = fakeTelegram();
-    const u = await user();
     const s = await show();
-    await track(u.id, s);
+    const ep = await episode(s, T - HOUR);
     const ids = [];
     for (let n = 0; n < MAX_SENDS_PER_TICK + 3; n++) {
-      ids.push(
-        await pendingAlert(u.id, [await episode(s, T - HOUR, { number: n + 1 })], T - n * 1000),
-      );
+      const u = await user();
+      await track(u.id, s);
+      ids.push(await pendingAlert(u.id, [ep], T - n * 1000));
     }
     await deliver(T);
     expect(sends(tg)).toHaveLength(MAX_SENDS_PER_TICK);

@@ -2,7 +2,10 @@ import { deliverAfter } from '@tet/shared';
 import { alertQueueRepository, type BatchKey, type NewAlert } from '../../repositories/alertQueue';
 import type { Step } from './dispatcher';
 
-/** Release Batches read per query. */
+/**
+ * Release Batches read per query. Rows read grow with the Batches' Episodes
+ * times the Users tracking each Show: small for this single-Owner app.
+ */
 const PAGE = 50;
 /**
  * The first pass has no previous one to start from: it looks back this far,
@@ -14,10 +17,10 @@ export const FIRST_WINDOW_MS = 15 * 60_000;
 const UNIT = { fetches: 0, queries: 2 };
 
 const encode = (k: BatchKey) => `${k.showId}:${k.airedAt}`;
+/** A cursor that does not read as a Batch restarts the pass: redoing it creates nothing twice. */
 function decode(cursor: string | null): BatchKey | null {
-  if (cursor === null) return null;
-  const [showId, airedAt] = cursor.split(':').map(Number);
-  return { showId: showId!, airedAt: airedAt! };
+  const m = cursor === null ? null : /^(\d+):(-?\d+)$/.exec(cursor);
+  return m ? { showId: Number(m[1]), airedAt: Number(m[2]) } : null;
 }
 
 /**
