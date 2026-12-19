@@ -25,10 +25,9 @@ A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram we
 │   │   ├── src/
 │   │   │   ├── index.ts           # fetch + scheduled entry points
 │   │   │   ├── http/              # routes (thin): auth, shows, episodes, settings, telegram
-│   │   │   ├── services/          # use cases: tracking, alerts, traktSync, catalogRefresh, linking
+│   │   │   ├── services/          # use cases: tracking, alerts, traktSync, catalogRefresh, linking; scheduler/ = dispatcher, budget and job steps
 │   │   │   ├── repositories/      # the ONLY layer that touches D1; every user-owned method takes userId (catalog.ts: shared Shows/Episodes, no userId)
 │   │   │   ├── providers/         # CatalogProvider (TVmaze), TraktClient, TelegramClient, Notifier
-│   │   │   ├── jobs/              # scheduled job steps with cursors and budgets
 │   │   │   └── security/          # sessions, WebAuthn, recovery codes, rate limit, web hardening, crypto (AES-GCM), HMAC for callback data
 │   │   ├── migrations/            # Drizzle-generated SQL
 │   │   └── wrangler.toml
@@ -178,10 +177,12 @@ The main defence against leaks between Users is structural:
 
 Free tier constraints: 5 Cron Triggers per account, **10 ms CPU**, **50 external subrequests** and **50 D1 queries** per invocation (network wait does not count as CPU; a D1 `batch()` counts as one query). Design consequence: one Cron Trigger every 5 minutes runs a **dispatcher** (`services/scheduler/`) that executes small, cursor-based steps until a budget is spent; unfinished work resumes on the next tick. If measured CPU proves too tight, the fallback is Workers Paid ($5/month) with no code changes.
 
-- **Budget**: 40 `fetch` calls and 40 D1 queries per tick. Steps get a metered `fetch` and a Drizzle instance over a metered D1 binding. A call or query past the budget is refused before it is sent (`BudgetExhaustedError`), so a buggy step fails alone instead of failing the whole invocation. CPU cannot be measured from inside a Worker (the clock does not advance while it computes), so it is not budgeted. Steps keep their units of work small, and the CPU per tick is measured in staging.
-- **Steps**: each step declares how often a complete pass is due and the cost of one unit of work. It runs from its cursor while the budget covers a unit, and returns the next cursor, or null when the pass is complete. A step with a cursor runs on every tick. A step is not started unless the budget covers one unit plus the query that records its outcome.
-- **`job_state`** (one row per step): `cursor`; `last_success_at` (the end of the last complete pass, which drives "how often"); `consecutive_failures` (reset by any run without an error); `last_error` (root cause first, bot tokens redacted, at most 500 characters). A failing step keeps its cursor, so its unit is retried, and the next steps still run.
-- **Lock**: the `dispatcher` row's cursor holds a 4-minute lease. A tick that cannot take it does nothing, so overlapping ticks cannot duplicate external effects (§7). A tick that dies leaves the lease to expire.
+- **Budget**: 40 `fetch` calls and 40 D1 queries per tick. Steps get repositories over a metered D1 binding and a metered `fetch`; API clients (TVmaze, Telegram) take that `fetch`. A call or query past the budget is refused before it is sent (`BudgetExhaustedError`), so a buggy step stops alone instead of failing the whole invocation. CPU cannot be measured from inside a Worker (the clock does not advance while it computes), so it is not budgeted. Steps keep their units of work small, and the CPU per tick is measured in staging.
+- **Deadline**: no unit of work starts later than 3 minutes after the tick took the lock, and each metered `fetch` is aborted after 25 s or at that deadline. The wall clock does advance while a Worker waits on I/O, so a hung upstream cannot keep a tick running past its lease.
+- **Steps**: each step declares how often a complete pass is due (measured from the tick that completed the previous pass) and the cost of one unit of work. It runs from its cursor while the budget covers a unit, calls `progress(cursor)` after each finished unit, and returns the next cursor, or null when the pass is complete. A unit must be safe to redo. A step with a cursor, or one whose last run failed, runs on every tick. A step is not started unless the budget covers one unit plus the query that records its outcome. Steps run in priority order, so a busy high-priority step can delay the ones after it.
+- **Outcomes**: a step that throws resumes from its last `progress` cursor, so only the failed unit is retried, and the next steps still run. A step that runs out of budget mid-unit is not a failure: it resumes from its last `progress` cursor on the next tick.
+- **`job_state`** (one row per step): `cursor`; `last_success_at` (the tick that completed the last pass; given to the step, e.g. for `detectAired`'s `(last_run, now]`); `consecutive_failures` (reset by any run without an error); `last_error` (best-effort redaction: root cause first, without Drizzle's bound parameters, the Worker's secrets, bot and bearer tokens, URL query values or Healthchecks ping ids; at most 500 characters).
+- **Lock**: the `dispatcher` row's cursor holds a 4-minute lease, taken from the wall clock. A tick that cannot take it does nothing, so overlapping ticks cannot duplicate external effects (§7). Step outcomes are written only while the tick still holds its lease; a tick whose lease was taken over stops. A tick that dies leaves the lease to expire.
 - Each tick logs one JSON line (steps run, failed and skipped; `fetch` calls and queries used) for tuning the budget.
 
 Cron: `*/5 * * * *`. The dispatcher runs, in priority order:
@@ -244,7 +245,7 @@ After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a ste
 
 | Risk | Mitigation |
 |---|---|
-| 10 ms CPU limit exceeded by large payloads | Budgeted steps; measure in staging; fallback Workers Paid ($5/mo). |
+| 10 ms CPU limit exceeded by large payloads | Small units of work per step (CPU cannot be budgeted from inside a Worker, §8); measure in staging; fallback Workers Paid ($5/mo). |
 | TVmaze lacks a Show / wrong air time | `CatalogProvider` interface; TMDB provider later; manual override of air time per Show (phase 3). |
 | Trakt API/terms change for free apps | Sync is isolated behind `TraktClient`; app keeps working standalone. |
 | iOS Web Push only when installed; no action buttons | Telegram stays the primary channel. |

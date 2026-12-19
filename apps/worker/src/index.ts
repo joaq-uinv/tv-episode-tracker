@@ -43,6 +43,7 @@ export default {
       now: controller.scheduledTime,
       limits: DEFAULT_LIMITS,
       lockKey: 'dispatcher',
+      secrets: Object.values(env).filter((v): v is string => typeof v === 'string'),
     });
     // One line per tick, for tuning the budget from the Workers logs.
     console.log(JSON.stringify({ tick: controller.scheduledTime, ...result }));

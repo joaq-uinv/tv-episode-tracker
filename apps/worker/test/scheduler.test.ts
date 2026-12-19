@@ -3,13 +3,21 @@ import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { createDb } from '../src/db/client';
 import { jobState } from '../src/db/schema';
+import { telegramClient } from '../src/providers/telegram';
 import {
   Budget,
   BudgetExhaustedError,
   meteredD1,
   meteredFetch,
 } from '../src/services/scheduler/budget';
-import { runTick, type Step, type TickOptions } from '../src/services/scheduler/dispatcher';
+import {
+  describeError,
+  LOCK_LEASE_MS,
+  runTick,
+  TICK_DEADLINE_MS,
+  type Step,
+  type TickOptions,
+} from '../src/services/scheduler/dispatcher';
 import worker from '../src/index';
 
 const MIN = 60_000;
@@ -23,10 +31,15 @@ const unique = (name: string) => `${name}-${++seq}-${crypto.randomUUID().slice(0
 function tick(steps: Step[], now: number, opts: Partial<TickOptions> = {}) {
   return runTick(env.DB, steps, {
     now,
+    clock: () => now,
     limits: { fetches: 40, queries: 40 },
     lockKey: unique('lock'),
     ...opts,
   });
+}
+
+async function lockRow(lockKey: string) {
+  return (await db.select().from(jobState).where(eq(jobState.job, lockKey)))[0];
 }
 
 async function states(names: string[]) {
@@ -44,13 +57,14 @@ function walker(
     name,
     everyMs: opts.everyMs ?? 0,
     unitCost: { queries: 1 },
-    async run({ db: stepDb, budget }, cursor) {
+    async run({ db: stepDb, budget, progress }, cursor) {
       opts.log?.push(name);
       let i = cursor === null ? 0 : Number(cursor);
       while (i < units && budget.has({ queries: 1 })) {
         if (i === opts.failOn) throw new Error(`unit ${i} broke`);
         await stepDb.select().from(jobState).limit(1);
         i++;
+        if (i < units) progress(String(i));
       }
       return { cursor: i < units ? String(i) : null };
     },
@@ -195,24 +209,6 @@ describe('dispatcher', () => {
     expect(error.length).toBeLessThanOrEqual(500);
   });
 
-  it('fails a step that spends past the budget, without passing the limit', async () => {
-    const name = unique('greedy');
-    const step: Step = {
-      name,
-      everyMs: 0,
-      unitCost: { queries: 1 },
-      async run({ db: stepDb }) {
-        for (;;) await stepDb.select().from(jobState).limit(1);
-      },
-    };
-    const r = await tick([step], Date.UTC(2026, 11, 19, 12), {
-      limits: { fetches: 0, queries: 10 },
-    });
-    expect(r.failed).toEqual([name]);
-    expect(r.used.queries).toBeLessThanOrEqual(10);
-    expect((await states([name]))[name]?.lastError).toContain('budget');
-  });
-
   it('lets only one tick run at a time, and takes over a lock left by a dead tick', async () => {
     const log: string[] = [];
     const lockKey = unique('lock');
@@ -265,5 +261,188 @@ describe('scheduled handler', () => {
     const lock = await db.select().from(jobState).where(eq(jobState.job, 'dispatcher'));
     expect(lock).toHaveLength(1);
     expect(lock[0]?.cursor).toBeNull();
+  });
+});
+
+describe('dispatcher, after review', () => {
+  const t0 = Date.UTC(2026, 11, 19, 12);
+
+  it('refuses duplicate step names and a step named like the lock', async () => {
+    const lockKey = unique('lock');
+    await expect(tick([walker('x', 1), walker('x', 1)], t0, { lockKey })).rejects.toThrow(
+      /duplicate/,
+    );
+    await expect(tick([walker(lockKey, 1)], t0, { lockKey })).rejects.toThrow(/lock key/);
+  });
+
+  it('resumes a failing step from its last finished unit, not from the start of the run', async () => {
+    const name = unique('poison');
+    const seen: string[] = [];
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: { queries: 1 },
+      run({ progress }, cursor) {
+        seen.push(cursor ?? 'start');
+        let i = cursor === null ? 0 : Number(cursor);
+        for (; i < 10; i++) {
+          if (i === 4) throw new Error('unit 4 broke');
+          progress(String(i + 1));
+        }
+        return Promise.resolve({ cursor: null });
+      },
+    };
+    await tick([step], t0);
+    expect((await states([name]))[name]).toMatchObject({ cursor: '4', consecutiveFailures: 1 });
+    await tick([step], t0 + 5 * MIN);
+    expect(seen).toEqual(['start', '4']);
+  });
+
+  it('treats running out of budget mid-unit as progress, not as a failure', async () => {
+    const name = unique('hungry');
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: { queries: 1 },
+      async run({ db: stepDb, progress }, cursor) {
+        let i = cursor === null ? 0 : Number(cursor);
+        for (;;) {
+          await stepDb.select().from(jobState).limit(1); // ignores budget.has: a careless step
+          progress(String(++i));
+        }
+      },
+    };
+    const lockKey = unique('lock');
+    const r = await tick([step], t0, { limits: { fetches: 0, queries: 10 }, lockKey });
+    expect(r.ran).toEqual([name]);
+    expect(r.failed).toEqual([]);
+    const row = (await states([name]))[name];
+    expect(row?.consecutiveFailures).toBe(0);
+    expect(Number(row?.cursor)).toBeGreaterThan(0);
+    expect((await lockRow(lockKey))?.cursor).toBeNull();
+  });
+
+  it('releases the lock after a step throws', async () => {
+    const lockKey = unique('lock');
+    const step: Step = {
+      name: unique('thrower'),
+      everyMs: 0,
+      unitCost: {},
+      run: () => Promise.reject(new Error('boom')),
+    };
+    await tick([step], t0, { lockKey });
+    expect((await lockRow(lockKey))?.cursor).toBeNull();
+  });
+
+  it('holds the lock for exactly the lease while running, and an equal-time lease is expired', async () => {
+    const lockKey = unique('lock');
+    let seen: string | null | undefined;
+    const step: Step = {
+      name: unique('peek'),
+      everyMs: 0,
+      unitCost: {},
+      async run() {
+        seen = (await lockRow(lockKey))?.cursor;
+        return { cursor: null };
+      },
+    };
+    await tick([step], t0, { lockKey });
+    expect(seen).toBe(String(t0 + LOCK_LEASE_MS));
+
+    await env.DB.prepare('update job_state set cursor = ? where job = ?')
+      .bind(String(t0 + 10 * MIN), lockKey)
+      .run();
+    const r = await tick([walker(unique('w'), 1)], t0 + 10 * MIN, { lockKey });
+    expect(r.locked).toBe(false);
+  });
+
+  it('stops, without overwriting state, when its lease was taken over mid-tick', async () => {
+    const lockKey = unique('lock');
+    const [a, b] = [unique('a'), unique('b')];
+    const log: string[] = [];
+    const stolen: Step = {
+      name: a,
+      everyMs: 0,
+      unitCost: {},
+      async run() {
+        // Another tick took over the expired lease meanwhile.
+        await env.DB.prepare('update job_state set cursor = ? where job = ?')
+          .bind('999', lockKey)
+          .run();
+        return { cursor: null };
+      },
+    };
+    const r = await tick([stolen, walker(b, 1, { log })], t0, { lockKey });
+    expect(r.lostLock).toBe(true);
+    expect(log).toEqual([]);
+    expect(await states([a, b])).toEqual({});
+    expect((await lockRow(lockKey))?.cursor).toBe('999'); // the other tick's lease is untouched
+  });
+
+  it('starts no unit after the deadline, but still records and releases', async () => {
+    let wall = t0;
+    const lockKey = unique('lock');
+    const [a, b] = [unique('slow'), unique('late')];
+    const slow: Step = {
+      name: a,
+      everyMs: 0,
+      unitCost: {},
+      run() {
+        wall += TICK_DEADLINE_MS + 1; // a long wait on I/O
+        return Promise.resolve({ cursor: null });
+      },
+    };
+    const r = await tick([slow, walker(b, 1)], t0, { clock: () => wall, lockKey });
+    expect(r.ran).toEqual([a]);
+    expect(r.skipped).toEqual([b]);
+    expect((await states([a]))[a]?.lastSuccessAt).toBe(t0);
+    expect((await lockRow(lockKey))?.cursor).toBeNull();
+  });
+
+  it('gives steps a metered fetch with a timeout, and their last completed pass', async () => {
+    const name = unique('caller');
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const seen: (number | null)[] = [];
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: { fetches: 1 },
+      async run(ctx) {
+        seen.push(ctx.lastSuccessAt);
+        await telegramClient('123:abc', ctx.fetch).sendMessage(1, 'hola');
+        return { cursor: null };
+      },
+    };
+    const fake: typeof fetch = (_input, init) => {
+      signals.push(init?.signal);
+      return Promise.resolve(Response.json({ ok: true, result: {} }));
+    };
+    const r1 = await tick([step], t0, { fetch: fake });
+    const r2 = await tick([step], t0 + 5 * MIN, { fetch: fake });
+    expect(r1.used.fetches).toBe(1);
+    expect(r2.used.fetches).toBe(1);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(seen).toEqual([null, t0]);
+  });
+
+  it('stores errors without query parameters, secrets or ping ids', () => {
+    const cause = new Error('UNIQUE constraint failed: alerts.id');
+    const drizzle = new Error(
+      'Failed query: insert into sessions values (?, ?)\nparams: s3cr3t-session-token,42',
+      { cause },
+    );
+    const text = describeError(drizzle, ['my-webhook-secret-value']);
+    expect(text.startsWith('Error: UNIQUE constraint failed')).toBe(true);
+    expect(text).toContain('Failed query: insert into sessions');
+    expect(text).not.toContain('s3cr3t-session-token');
+    expect(
+      describeError(
+        new Error(
+          'GET https://hc-ping.com/1f2e3d4c-aaaa?api_key=xyz failed: my-webhook-secret-value',
+        ),
+        ['my-webhook-secret-value'],
+      ),
+    ).toBe('Error: GET https://hc-ping.com/<redacted> failed: <redacted>');
+    expect(describeError(new Error('x', { cause: null }))).toBe('Error: x');
   });
 });

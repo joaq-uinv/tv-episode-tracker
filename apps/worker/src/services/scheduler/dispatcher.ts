@@ -1,7 +1,7 @@
-import { inArray } from 'drizzle-orm';
 import { createDb, type Db } from '../../db/client';
-import { jobState } from '../../db/schema';
-import { Budget, meteredD1, meteredFetch, type Cost } from './budget';
+import { createRepositories, type Repositories } from '../../repositories';
+import { jobStateRepository } from '../../repositories/jobState';
+import { Budget, BudgetExhaustedError, meteredD1, meteredFetch, type Cost } from './budget';
 
 /**
  * The scheduled dispatcher (architecture §8): one Cron Trigger every 5
@@ -11,46 +11,77 @@ import { Budget, meteredD1, meteredFetch, type Cost } from './budget';
  */
 
 export interface StepContext {
-  /** Drizzle over the metered D1 binding: every query counts. */
+  /**
+   * Repositories over the metered D1 binding: every query counts. Steps
+   * reach D1 only through repositories (architecture §2), built on `db` or
+   * `d1` below, never on `env.DB`.
+   */
+  repos: Repositories;
+  /** Drizzle over the metered D1 binding, for building other repositories. */
   db: Db;
-  /** `fetch` that counts against the budget; steps never call the global one. */
+  /** The metered D1 binding itself, for repositories that take a `D1Database`. */
+  d1: D1Database;
+  /**
+   * `fetch` that counts against the budget and times out before the tick's
+   * deadline. Steps never call the global `fetch`; clients that call an API
+   * (TVmaze, Telegram) are built with this one.
+   */
   fetch: typeof fetch;
   budget: Budget;
+  /** The tick's scheduled time: use it, not `Date.now()`, for domain logic. */
   now: number;
+  /** When this step last completed a pass (null: never). */
+  lastSuccessAt: number | null;
+  /**
+   * Records the cursor after each finished unit. If the step then throws or
+   * runs out of budget, the next tick resumes from here instead of redoing
+   * the whole run.
+   */
+  progress: (cursor: string) => void;
 }
 
 export interface Step {
-  /** Row key in `job_state`. */
+  /** Row key in `job_state`; unique, and never the dispatcher's lock key. */
   name: string;
   /**
-   * Minimum time between the starts of two complete passes; 0 = every tick.
-   * A step with a cursor (an unfinished pass) runs on every tick regardless.
+   * How long after the tick that completed the previous pass a new pass is
+   * due; 0 = every tick. A step with a cursor (an unfinished pass) runs on
+   * every tick regardless, and a failing step is retried on every tick.
    */
   everyMs: number;
   /** The cost of the smallest unit of work; the step is not started without it. */
   unitCost: Cost;
   /**
    * Does units of work while `budget.has(unitCost)`, starting at `cursor`
-   * (null: a new pass). Returns the cursor to resume from, or null when the
-   * pass is complete.
+   * (null: a new pass), calling `progress` after each one. Returns the
+   * cursor to resume from, or null when the pass is complete. A unit must be
+   * safe to redo: after a crash it runs again.
    */
   run(ctx: StepContext, cursor: string | null): Promise<{ cursor: string | null }>;
 }
 
 export interface TickOptions {
+  /** The tick's scheduled time, handed to steps. */
   now: number;
   limits: Required<Cost>;
   /** `job_state` row that holds the dispatcher's lock. */
   lockKey: string;
+  /** Wall clock for the lock lease and the deadline (default `Date.now`). */
+  clock?: () => number;
   fetch?: typeof fetch;
+  /** Values to redact from stored errors (the Worker's secrets). */
+  secrets?: string[];
 }
 
 export interface TickResult {
   /** Another tick held the lock: nothing ran. */
   locked: boolean;
+  /** This tick's lease expired while it ran: it stopped. */
+  lostLock: boolean;
+  /** Ran without an error (a pass may be unfinished). */
   ran: string[];
   failed: string[];
-  /** Due, but the budget could not cover one unit of work. */
+  /** Due, but the budget or the deadline did not allow one unit of work. */
   skipped: string[];
   used: Required<Cost>;
 }
@@ -61,50 +92,69 @@ export interface TickResult {
  */
 export const DEFAULT_LIMITS: Required<Cost> = { fetches: 40, queries: 40 };
 
-/** Longer than any tick should take; a tick that dies keeps the lock this long. */
+/** No unit of work starts later than this after the tick took the lock. */
+export const TICK_DEADLINE_MS = 3 * 60_000;
+/**
+ * Longer than the deadline plus one fetch timeout: a live tick always
+ * finishes inside its lease. A tick that dies keeps the lock this long.
+ */
 export const LOCK_LEASE_MS = 4 * 60_000;
 
 const ONE_QUERY: Cost = { queries: 1 };
 const MAX_ERROR_LENGTH = 500;
+
+class LockLostError extends Error {
+  constructor() {
+    super('dispatcher lease expired during the tick');
+    this.name = 'LockLostError';
+  }
+}
 
 export async function runTick(
   d1: D1Database,
   steps: Step[],
   opts: TickOptions,
 ): Promise<TickResult> {
-  const budget = new Budget(opts.limits);
+  checkSteps(steps, opts.lockKey);
+  const clock = opts.clock ?? Date.now;
+  const startedAt = clock();
+  const budget = new Budget(opts.limits, { clock, deadline: startedAt + TICK_DEADLINE_MS });
   const metered = meteredD1(d1, budget);
   const db = createDb(metered);
-  const result: TickResult = { locked: false, ran: [], failed: [], skipped: [], used: budget.used };
+  const repos = createRepositories(db);
+  const jobs = jobStateRepository(db);
+  const result: TickResult = {
+    locked: false,
+    lostLock: false,
+    ran: [],
+    failed: [],
+    skipped: [],
+    used: budget.used,
+  };
+  const secrets = opts.secrets ?? [];
 
-  const lease = String(opts.now + LOCK_LEASE_MS);
-  if (!(await acquireLock(metered, opts.lockKey, lease, opts.now))) {
+  const lease = String(startedAt + LOCK_LEASE_MS);
+  if (!(await jobs.acquireLock(opts.lockKey, lease, startedAt))) {
     result.locked = true;
     return result;
   }
   try {
     // Reserved for releasing the lock, which must run whatever the steps spent.
     await budget.withReserve(ONE_QUERY, async () => {
-      const names = steps.map((s) => s.name);
-      const rows = names.length
-        ? await db.select().from(jobState).where(inArray(jobState.job, names))
-        : [];
+      const rows = await jobs.load(steps.map((s) => s.name));
       const state = new Map(rows.map((r) => [r.job, r]));
-      const ctx: StepContext = {
-        db,
-        fetch: meteredFetch(budget, opts.fetch),
-        budget,
-        now: opts.now,
-      };
+      const fetcher = meteredFetch(budget, opts.fetch);
 
       for (const step of steps) {
         const row = state.get(step.name);
         const cursor = row?.cursor ?? null;
+        const lastSuccessAt = row?.lastSuccessAt ?? null;
+        const failures = row?.consecutiveFailures ?? 0;
         const due =
-          !row ||
           cursor !== null ||
-          row.lastSuccessAt === null ||
-          opts.now - row.lastSuccessAt >= step.everyMs;
+          failures > 0 ||
+          lastSuccessAt === null ||
+          opts.now - lastSuccessAt >= step.everyMs;
         if (!due) continue;
         // One unit of work, plus the query that records the outcome.
         if (!budget.has({ ...step.unitCost, queries: (step.unitCost.queries ?? 0) + 1 })) {
@@ -112,6 +162,17 @@ export async function runTick(
           continue;
         }
 
+        let checkpoint = cursor;
+        const ctx: StepContext = {
+          repos,
+          db,
+          d1: metered,
+          fetch: fetcher,
+          budget,
+          now: opts.now,
+          lastSuccessAt,
+          progress: (c) => void (checkpoint = c),
+        };
         const outcome = await budget.withReserve(ONE_QUERY, async () => {
           try {
             return { ok: true as const, cursor: (await step.run(ctx, cursor)).cursor };
@@ -120,90 +181,96 @@ export async function runTick(
           }
         });
 
+        let saved: boolean;
         if (outcome.ok) {
           result.ran.push(step.name);
-          await saveState(db, step.name, {
+          saved = await jobs.saveStep(opts.lockKey, lease, step.name, {
             cursor: outcome.cursor,
             consecutiveFailures: 0,
             lastError: null,
-            ...(outcome.cursor === null ? { lastSuccessAt: opts.now } : {}),
+            lastSuccessAt: outcome.cursor === null ? opts.now : null,
+          });
+        } else if (causedBy(outcome.error, BudgetExhaustedError)) {
+          // Ran out of budget mid-unit: not a failure, resume next tick.
+          result.ran.push(step.name);
+          saved = await jobs.saveStep(opts.lockKey, lease, step.name, {
+            cursor: checkpoint,
+            consecutiveFailures: failures,
+            lastError: row?.lastError ?? null,
+            lastSuccessAt: null,
           });
         } else {
           result.failed.push(step.name);
-          // The cursor stays where it was: the failed unit is retried next tick.
-          await saveState(db, step.name, {
-            cursor,
-            consecutiveFailures: (row?.consecutiveFailures ?? 0) + 1,
-            lastError: describeError(outcome.error),
+          // Resume from the last finished unit: the failed one is retried.
+          saved = await jobs.saveStep(opts.lockKey, lease, step.name, {
+            cursor: checkpoint,
+            consecutiveFailures: failures + 1,
+            lastError: describeError(outcome.error, secrets),
+            lastSuccessAt: null,
           });
         }
+        if (!saved) throw new LockLostError();
       }
     });
+  } catch (error) {
+    if (!(error instanceof LockLostError)) throw error;
+    result.lostLock = true;
   } finally {
-    await releaseLock(metered, opts.lockKey, lease);
+    try {
+      await jobs.releaseLock(opts.lockKey, lease);
+    } catch (error) {
+      // Never hide the tick's own outcome; the lease expires anyway.
+      console.error('dispatcher: could not release the lock', describeError(error, secrets));
+    }
   }
   return result;
 }
 
-async function saveState(
-  db: Db,
-  job: string,
-  set: {
-    cursor: string | null;
-    consecutiveFailures: number;
-    lastError: string | null;
-    lastSuccessAt?: number;
-  },
-) {
-  await db
-    .insert(jobState)
-    .values({ job, ...set })
-    .onConflictDoUpdate({ target: jobState.job, set });
+/** Whether `error` or one of its causes (Drizzle wraps query errors) is a `type`. */
+function causedBy(error: unknown, type: new (...args: never[]) => Error): boolean {
+  let e: unknown = error;
+  for (let depth = 0; e instanceof Error && depth < 10; depth++) {
+    if (e instanceof type) return true;
+    e = (e as Error).cause;
+  }
+  return false;
+}
+
+function checkSteps(steps: Step[], lockKey: string) {
+  const names = new Set<string>();
+  for (const { name } of steps) {
+    if (name === lockKey) throw new Error(`step name "${name}" is the dispatcher's lock key`);
+    if (names.has(name)) throw new Error(`duplicate step name "${name}"`);
+    names.add(name);
+  }
 }
 
 /**
- * Takes the lock unless another tick holds an unexpired lease: overlapping
- * ticks would otherwise duplicate external effects (architecture §7).
+ * An error message to store in `job_state`, best effort: root cause first
+ * (Drizzle wraps a failed query around it), without Drizzle's bound
+ * parameters, without the given secrets, bot tokens, bearer tokens, URL query
+ * values or Healthchecks ping ids, at most 500 characters.
  */
-async function acquireLock(d1: D1Database, key: string, lease: string, now: number) {
-  const res = await d1
-    .prepare(
-      `insert into job_state (job, cursor) values (?1, ?2)
-       on conflict (job) do update set cursor = excluded.cursor
-       where job_state.cursor is null or cast(job_state.cursor as integer) <= ?3`,
-    )
-    .bind(key, lease, now)
-    .run();
-  return res.meta.changes === 1;
-}
-
-/** Releases the lock only if it is still this tick's lease. */
-async function releaseLock(d1: D1Database, key: string, lease: string) {
-  await d1
-    .prepare('update job_state set cursor = null where job = ?1 and cursor = ?2')
-    .bind(key, lease)
-    .run();
-}
-
-/**
- * An error message safe to store: the root cause first (Drizzle wraps a
- * failed query around it), no bot token, bounded length.
- */
-export function describeError(error: unknown): string {
+export function describeError(error: unknown, secrets: string[] = []): string {
   const chain: string[] = [];
-  for (let e: unknown = error; e !== undefined && chain.length < 4;) {
-    chain.unshift(
+  for (let e: unknown = error; e !== undefined && e !== null && chain.length < 10;) {
+    const text =
       e instanceof Error
         ? `${e.name}: ${e.message}`
         : typeof e === 'string'
           ? e
-          : 'non-Error thrown',
-    );
+          : 'non-Error thrown';
+    chain.unshift(text.replace(/\n?params:[\s\S]*$/, ''));
     e = e instanceof Error ? e.cause : undefined;
   }
-  return chain
-    .join(' <- ')
+  let text = chain.join(' <- ');
+  for (const secret of secrets) {
+    if (secret.length >= 8) text = text.split(secret).join('<redacted>');
+  }
+  return text
     .replace(/bot\d+:[A-Za-z0-9_-]+/g, 'bot<redacted>')
     .replace(/Bearer\s+\S+/gi, 'Bearer <redacted>')
+    .replace(/([?&][\w.-]+=)[^&\s#]+/g, '$1<redacted>')
+    .replace(/(hc-ping\.com\/)\S+/g, '$1<redacted>')
     .slice(0, MAX_ERROR_LENGTH);
 }

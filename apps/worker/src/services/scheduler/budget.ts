@@ -7,6 +7,11 @@
  * tick goes through a metered wrapper that counts it, and refuses it with
  * `BudgetExhaustedError` before it is sent once the tick's limit is reached.
  *
+ * A tick also has a wall-clock deadline: no unit of work starts after it,
+ * and every metered `fetch` times out by then (the clock does advance while
+ * a Worker waits on I/O), so a hung upstream cannot hold the dispatcher's
+ * lock past its lease.
+ *
  * CPU time is not part of the budget: a Worker cannot measure its own CPU
  * (the clock does not move while it computes). Steps keep their units of
  * work small, and the per-tick CPU is measured in staging (plan, Phase 1e).
@@ -30,18 +35,44 @@ export class Budget {
   readonly used: Required<Cost> = { fetches: 0, queries: 0 };
   private readonly reserved: Required<Cost> = { fetches: 0, queries: 0 };
 
-  constructor(private readonly limits: Required<Cost>) {}
+  private readonly clock: () => number;
+  private readonly deadline: number;
 
-  /** Whether `cost` can still be spent, leaving any reservation untouched. */
+  constructor(
+    private readonly limits: Required<Cost>,
+    time: { clock?: () => number; deadline?: number } = {},
+  ) {
+    this.clock = time.clock ?? Date.now;
+    this.deadline = time.deadline ?? Number.POSITIVE_INFINITY;
+  }
+
+  /** Milliseconds left before the deadline (0 once it has passed). */
+  remainingMs(): number {
+    return Math.max(0, this.deadline - this.clock());
+  }
+
+  /**
+   * Whether `cost` can still be spent, leaving any reservation untouched,
+   * and the deadline has not passed: steps call this before each unit.
+   */
   has(cost: Cost): boolean {
+    if (this.remainingMs() === 0) return false;
+    return this.fits(cost);
+  }
+
+  private fits(cost: Cost): boolean {
     return RESOURCES.every(
       (r) => this.used[r] + this.reserved[r] + (cost[r] ?? 0) <= this.limits[r],
     );
   }
 
-  /** Records `n` units of `resource`; throws, spending nothing, past the limit. */
+  /**
+   * Records `n` units of `resource`; throws, spending nothing, past the
+   * limit. The deadline does not apply: a unit already started may finish,
+   * and the dispatcher's own bookkeeping always runs.
+   */
   spend(resource: Resource, n = 1): void {
-    if (!this.has({ [resource]: n })) throw new BudgetExhaustedError(resource);
+    if (!this.fits({ [resource]: n })) throw new BudgetExhaustedError(resource);
     this.used[resource] += n;
   }
 
@@ -59,12 +90,25 @@ export class Budget {
   }
 }
 
-/** `fetch`, counted against the budget. */
-export function meteredFetch(budget: Budget, base: typeof fetch = fetch): typeof fetch {
+/** The longest a single metered `fetch` may take. */
+export const FETCH_TIMEOUT_MS = 25_000;
+
+/**
+ * `fetch`, counted against the budget, aborted after `FETCH_TIMEOUT_MS` or at
+ * the tick's deadline, whichever comes first.
+ */
+export function meteredFetch(
+  budget: Budget,
+  base: typeof fetch = (...args) => fetch(...args),
+): typeof fetch {
   // async: a refused call rejects like a failed one, instead of throwing.
   return async (input, init) => {
     budget.spend('fetches');
-    return base(input, init);
+    const timeout = AbortSignal.timeout(
+      Math.max(1, Math.min(FETCH_TIMEOUT_MS, budget.remainingMs())),
+    );
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    return base(input, { ...init, signal });
   };
 }
 

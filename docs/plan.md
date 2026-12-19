@@ -98,6 +98,6 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 
 ## Open risks to watch
 
-- Free-tier CPU budget (fallback: Workers Paid, $5/month).
+- Free-tier CPU limit (10 ms per tick; not measurable from inside a Worker, so measured in staging; fallback: Workers Paid, $5/month).
 - Trakt API changes (pagination of watched endpoints already announced).
 - TVmaze coverage for non-US/UK shows.
