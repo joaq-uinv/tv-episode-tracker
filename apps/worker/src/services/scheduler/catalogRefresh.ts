@@ -19,6 +19,10 @@ const PAGE = 50;
  */
 export const MAX_SHOWS_PER_TICK = 8;
 
+/** Consecutive Show failures that mean TVmaze itself is down or changed. */
+const MAX_DEFERRED_IN_A_ROW = 2;
+const MAX_SKIPPED_IN_A_ROW = 3;
+
 /** One refreshed Show: its Show and Episode list, then one D1 batch. */
 const SHOW_COST = { fetches: 2, queries: 1 };
 
@@ -43,19 +47,10 @@ export const catalogRefresh: Step = {
     let updated: Map<number, number> | undefined;
     let after = cursor === null ? 0 : Number(cursor);
     let refreshed = 0;
-    // Shows left for the next pass after a TVmaze error, and the last error.
-    let deferred = 0;
-    let inARow = 0;
-    let lastError: unknown;
-
-    // Ends the run; if a Show was deferred, as a failure (so it counts
-    // towards the self-alert), resuming after the last Show handled.
-    const finish = (next: string | null) => {
-      if (deferred > 0) {
-        throw new Error(`${deferred} Show(s) deferred after TVmaze errors`, { cause: lastError });
-      }
-      return { cursor: next };
-    };
+    // Consecutive Shows that TVmaze failed for (deferred), or answered
+    // unusably for (skipped); any other answer resets both.
+    let deferredInARow = 0;
+    let skippedInARow = 0;
 
     for (;;) {
       // The next page and one Show, plus the prelude if not fetched yet.
@@ -63,9 +58,9 @@ export const catalogRefresh: Step = {
         fetches: SHOW_COST.fetches + (updated ? 0 : 1),
         queries: SHOW_COST.queries + 1,
       };
-      if (!ctx.budget.has(next)) return finish(String(after));
+      if (!ctx.budget.has(next)) return { cursor: String(after) };
       const page = await candidates.candidates(after, PAGE);
-      if (page.length === 0) return finish(null);
+      if (page.length === 0) return { cursor: null };
       // Fetched once a tick, and only when there is a Show to check.
       updated ??= await catalog.updatedShows('day');
       for (const show of page) {
@@ -77,18 +72,19 @@ export const catalogRefresh: Step = {
           (changedAt !== undefined && changedAt > (show.catalogUpdatedAt ?? show.refreshedAt));
         if (due) {
           if (refreshed >= MAX_SHOWS_PER_TICK || !ctx.budget.has(SHOW_COST)) {
-            return finish(String(after));
+            return { cursor: String(after) };
           }
           refreshed++;
           let fetched: Awaited<ReturnType<typeof catalog.show>> | 'deferred';
           try {
             fetched = await catalog.show(show.tvmazeId);
-            inARow = 0;
+            deferredInARow = 0;
+            skippedInARow = 0;
           } catch (error) {
             fetched = handle(error, show.id);
           }
           if (fetched === 'deferred') {
-            deferred++;
+            // Not marked: the next pass retries it.
           } else if (fetched) {
             await repo.saveShow(show.id, fetched.show, fetched.episodes, ctx.now);
           } else if (show.refreshedAt !== null) {
@@ -105,21 +101,26 @@ export const catalogRefresh: Step = {
 
     /**
      * What a failed Show fetch means for the run. A budget cut or a rate
-     * limit stops it here, resuming at this Show. A problem with this Show
-     * alone skips it until 24 h later. Any other TVmaze error defers this
-     * Show to the next pass and lets the others go on, unless the previous
-     * Show failed the same way: then TVmaze is down, and the run stops here.
+     * limit stops it here (a failure), resuming at this Show. A problem with
+     * this Show alone skips it until 24 h later; any other TVmaze error
+     * defers it to the next pass. Either way the others go on, and the run
+     * is not a failure: a single Show that keeps failing shows only in the
+     * logs. But a pattern means TVmaze is down or changed, and stops the run
+     * here as a failure: two deferrals in a row, or three skips in a row.
      */
     function handle(error: unknown, showId: number): undefined | 'deferred' {
       if (budgetCut(error, ctx.budget) || error instanceof CatalogRateLimitError) throw error;
       if (error instanceof CatalogDataError) {
+        deferredInARow = 0; // TVmaze answered
+        if (++skippedInARow >= MAX_SKIPPED_IN_A_ROW) throw error;
         console.warn(
           JSON.stringify({ catalogRefresh: 'show skipped', showId, error: error.message }),
         );
         return undefined;
       }
-      if (!(error instanceof CatalogUnavailableError) || ++inARow >= 2) throw error;
-      lastError = error;
+      if (!(error instanceof CatalogUnavailableError)) throw error;
+      skippedInARow = 0;
+      if (++deferredInARow >= MAX_DEFERRED_IN_A_ROW) throw error;
       console.warn(
         JSON.stringify({ catalogRefresh: 'show deferred', showId, error: error.message }),
       );

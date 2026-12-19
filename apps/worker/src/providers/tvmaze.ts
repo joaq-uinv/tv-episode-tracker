@@ -112,7 +112,8 @@ export function tvmazeProvider(
     }
     if (res.status === 404) return undefined;
     if (res.status === 429) {
-      throw new CatalogRateLimitError(Number(res.headers.get('Retry-After')) || 10);
+      const after = Number(res.headers.get('Retry-After'));
+      throw new CatalogRateLimitError(after > 0 ? after : 10);
     }
     if (!res.ok) {
       // A 5xx, an auth or access refusal (a block of our IP) or a timeout is
@@ -148,11 +149,15 @@ export function tvmazeProvider(
         get(`/shows/${tvmazeId}`),
         get(`/shows/${tvmazeId}/episodes?specials=1`),
       ]);
-      // If both failed, an outage wins over a problem with this Show alone.
+      // If both failed: a rate limit first, then an outage or a budget cut,
+      // then a problem with this Show alone.
       const failures: unknown[] = settled.flatMap((r) =>
         r.status === 'rejected' ? [r.reason as unknown] : [],
       );
-      const worst = failures.find((e) => !(e instanceof CatalogDataError)) ?? failures[0];
+      const worst =
+        failures.find((e) => e instanceof CatalogRateLimitError) ??
+        failures.find((e) => !(e instanceof CatalogDataError)) ??
+        failures[0];
       if (worst !== undefined) {
         throw worst instanceof Error
           ? worst

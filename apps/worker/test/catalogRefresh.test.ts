@@ -301,25 +301,24 @@ describe('catalogRefresh, after review run 1', () => {
     expect(await db.select().from(episodes).where(eq(episodes.showId, id))).toHaveLength(1);
   });
 
-  it('defers a Show TVmaze fails for, goes on with the others, and counts a failure', async () => {
+  it('defers a Show TVmaze fails for and goes on with the others, without a failure', async () => {
     const a = await seedShow({ loadedAt: T0 - DAY });
     const b = await seedShow({ loadedAt: T0 - DAY });
     const c = await seedShow({ loadedAt: T0 - DAY });
     fake.failing.add(b.tvmazeId);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const r = await tick(T0);
-    expect(r).toMatchObject({ ran: [], failed: ['catalogRefresh'] });
+    expect(r).toMatchObject({ ran: ['catalogRefresh'], failed: [] });
     expect(String(warn.mock.calls[0]?.[0])).toContain('show deferred');
     const [state] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
-    expect(state).toMatchObject({ cursor: String(c.id), consecutiveFailures: 1 });
-    expect(state?.lastError).toContain('1 Show(s) deferred after TVmaze errors');
+    // The pass ended: every Show was handled.
+    expect(state).toMatchObject({ cursor: null, consecutiveFailures: 0 });
     expect(await refreshedAt(a.id)).toBe(T0);
     expect(await refreshedAt(b.id)).toBe(T0 - DAY); // not marked: the next pass retries it
     expect(await refreshedAt(c.id)).toBe(T0);
 
-    // The pass ends on the next tick; the next pass, an hour later, retries b.
+    // The next pass, an hour later, retries b.
     fake.failing.clear();
-    expect((await tick(T0 + 5 * 60_000)).ran).toEqual(['catalogRefresh']);
     fake.calls.length = 0;
     await tick(T0 + HOUR);
     expect(fake.calls).toContain(`/shows/${b.tvmazeId}`);
@@ -462,5 +461,112 @@ describe('catalogRefresh rate limit on a Show', () => {
     expect(await refreshedAt(b.id)).toBe(T0 - DAY);
     const [state] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
     expect(state).toMatchObject({ cursor: null });
+  });
+});
+
+describe('catalogRefresh, after review run 3', () => {
+  const cursor = async () =>
+    (await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh')))[0]?.cursor;
+
+  it('goes on when the deferred Shows are not in a row', async () => {
+    const a = await seedShow({ loadedAt: T0 - DAY });
+    const b = await seedShow({ loadedAt: T0 - DAY });
+    const c = await seedShow({ loadedAt: T0 - DAY });
+    const d = await seedShow({ loadedAt: T0 - DAY });
+    fake.failing.add(a.tvmazeId).add(c.tvmazeId);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await tick(T0)).toMatchObject({ ran: ['catalogRefresh'], failed: [] });
+    expect(await refreshedAt(b.id)).toBe(T0);
+    expect(await refreshedAt(d.id)).toBe(T0);
+    expect(await cursor()).toBeNull(); // the pass ended
+  });
+
+  it('does not count a skip between two deferrals as TVmaze being down', async () => {
+    const a = await seedShow({ loadedAt: T0 - DAY });
+    const b = await seedShow({ loadedAt: T0 - DAY });
+    const c = await seedShow({ loadedAt: T0 - DAY });
+    const d = await seedShow({ loadedAt: T0 - DAY });
+    fake.failing.add(a.tvmazeId).add(c.tvmazeId);
+    fake.shows.get(b.tvmazeId)!.episodes = { not: 'a list' } as unknown as unknown[];
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await tick(T0)).toMatchObject({ ran: ['catalogRefresh'], failed: [] });
+    expect(await refreshedAt(b.id)).toBe(T0); // skipped: marked
+    expect(await refreshedAt(d.id)).toBe(T0);
+  });
+
+  it('stops as a failure at the third Show in a row TVmaze answers unusably for', async () => {
+    const a = await seedShow({ loadedAt: T0 - DAY });
+    const b = await seedShow({ loadedAt: T0 - DAY });
+    const c = await seedShow({ loadedAt: T0 - DAY });
+    const d = await seedShow({ loadedAt: T0 - DAY });
+    for (const s of [a, b, c]) {
+      fake.shows.get(s.tvmazeId)!.episodes = { not: 'a list' } as unknown as unknown[];
+    }
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await tick(T0)).toMatchObject({ failed: ['catalogRefresh'] });
+    // a and b were skipped and passed; the run stopped at c, and d waits.
+    expect(await cursor()).toBe(String(b.id));
+    expect(await refreshedAt(b.id)).toBe(T0);
+    expect(await refreshedAt(c.id)).toBe(T0 - DAY);
+    expect(await refreshedAt(d.id)).toBe(T0 - DAY);
+  });
+
+  it('goes on after two skips in a row followed by a good Show', async () => {
+    const a = await seedShow({ loadedAt: T0 - DAY });
+    const b = await seedShow({ loadedAt: T0 - DAY });
+    await seedShow({ loadedAt: T0 - DAY });
+    const d = await seedShow({ loadedAt: T0 - DAY });
+    const e = await seedShow({ loadedAt: T0 - DAY });
+    for (const s of [a, b, d, e]) {
+      fake.shows.get(s.tvmazeId)!.episodes = { not: 'a list' } as unknown as unknown[];
+    }
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await tick(T0)).toMatchObject({ ran: ['catalogRefresh'], failed: [] });
+    expect(await cursor()).toBeNull(); // the pass ended
+  });
+
+  it('does not count a deferral between skips towards three skips in a row', async () => {
+    const a = await seedShow({ loadedAt: T0 - DAY });
+    const b = await seedShow({ loadedAt: T0 - DAY });
+    const c = await seedShow({ loadedAt: T0 - DAY });
+    const d = await seedShow({ loadedAt: T0 - DAY });
+    for (const s of [a, b, d]) {
+      fake.shows.get(s.tvmazeId)!.episodes = { not: 'a list' } as unknown as unknown[];
+    }
+    fake.failing.add(c.tvmazeId);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await tick(T0)).toMatchObject({ ran: ['catalogRefresh'], failed: [] });
+    expect(await refreshedAt(d.id)).toBe(T0);
+  });
+
+  it('waits 10 s on a 429 whose Retry-After is zero or negative', async () => {
+    for (const value of ['0', '-5']) {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response('{}', { status: 429, headers: { 'Retry-After': value } }),
+      );
+      const e = await tvmazeProvider()
+        .show(123)
+        .catch((err: unknown) => err as { retryAfterSeconds: number });
+      expect(e).toMatchObject({ name: 'CatalogRateLimitError', retryAfterSeconds: 10 });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('reports a rate limit when one call is limited and the other fails as an outage', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      return url.endsWith('/episodes?specials=1')
+        ? new Promise((resolve) =>
+            setTimeout(() => resolve(new Response('{}', { status: 429 })), 10),
+          )
+        : Promise.resolve(new Response('{}', { status: 503 }));
+    });
+    const name = await tvmazeProvider()
+      .show(123)
+      .then(
+        () => 'ok',
+        (e: unknown) => (e as Error).name,
+      );
+    expect(name).toBe('CatalogRateLimitError');
   });
 });
