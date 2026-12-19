@@ -1,6 +1,6 @@
 # Delivery Plan — TV Episode Tracker
 
-Status: agreed · Last updated: 2026-12-12
+Status: agreed · Last updated: 2026-12-19
 Inputs: [`spec.md`](spec.md), [`architecture.md`](architecture.md), [`design.md`](design.md), [`adr/`](adr/).
 
 Approach: vertical slices, test-first for domain rules and isolation. Each phase ends deployable. Estimates assume one developer part-time and are indicative.
@@ -54,7 +54,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Commands: `/next`, `/backlog`, `/upcoming`, `/search`, `/shows`, `/help`. ("Mark up to here" (`t`) and the Release Batch list (`l`) come with Alerts in 1e.)
 
 ### 1e. Scheduler & alerts
-- [ ] Dispatcher with budget + cursors; `job_state`.
+- [x] Dispatcher with budget + cursors; `job_state` (metered `fetch` and D1, per-step cadence, lock; no steps yet).
 - [ ] `catalogRefresh` (updates endpoint + per-show refresh, `episode_air_history`).
 - [ ] `detectAired` → alerts with Quiet Hours; `deliverAlerts` (Release Batch grouping, at-least-once); the alert buttons "mark up to here" (`t`) and "list the Batch" (`l`) (spec FR-51, architecture §9).
 - [ ] Postponement Notices; Weekly Digest.

@@ -176,7 +176,13 @@ The main defence against leaks between Users is structural:
 
 ## 8. Scheduled jobs
 
-Free tier constraints: 5 Cron Triggers per account, **10 ms CPU** and **50 subrequests** per invocation (network wait does not count as CPU). Design consequence: one Cron Trigger every 5 minutes runs a **dispatcher** that executes small, cursor-based steps until a budget (≈ 40 subrequests, ≈ 7 ms CPU estimate) is spent; unfinished work resumes on the next tick. If measured CPU proves too tight, the fallback is Workers Paid ($5/month) with no code changes.
+Free tier constraints: 5 Cron Triggers per account, **10 ms CPU**, **50 external subrequests** and **50 D1 queries** per invocation (network wait does not count as CPU; a D1 `batch()` counts as one query). Design consequence: one Cron Trigger every 5 minutes runs a **dispatcher** (`services/scheduler/`) that executes small, cursor-based steps until a budget is spent; unfinished work resumes on the next tick. If measured CPU proves too tight, the fallback is Workers Paid ($5/month) with no code changes.
+
+- **Budget**: 40 `fetch` calls and 40 D1 queries per tick. Steps get a metered `fetch` and a Drizzle instance over a metered D1 binding. A call or query past the budget is refused before it is sent (`BudgetExhaustedError`), so a buggy step fails alone instead of failing the whole invocation. CPU cannot be measured from inside a Worker (the clock does not advance while it computes), so it is not budgeted. Steps keep their units of work small, and the CPU per tick is measured in staging.
+- **Steps**: each step declares how often a complete pass is due and the cost of one unit of work. It runs from its cursor while the budget covers a unit, and returns the next cursor, or null when the pass is complete. A step with a cursor runs on every tick. A step is not started unless the budget covers one unit plus the query that records its outcome.
+- **`job_state`** (one row per step): `cursor`; `last_success_at` (the end of the last complete pass, which drives "how often"); `consecutive_failures` (reset by any run without an error); `last_error` (root cause first, bot tokens redacted, at most 500 characters). A failing step keeps its cursor, so its unit is retried, and the next steps still run.
+- **Lock**: the `dispatcher` row's cursor holds a 4-minute lease. A tick that cannot take it does nothing, so overlapping ticks cannot duplicate external effects (§7). A tick that dies leaves the lease to expire.
+- Each tick logs one JSON line (steps run, failed and skipped; `fetch` calls and queries used) for tuning the budget.
 
 Cron: `*/5 * * * *`. The dispatcher runs, in priority order:
 
