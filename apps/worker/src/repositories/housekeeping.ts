@@ -6,7 +6,7 @@
  */
 
 /** At most this many rows per table per purge, so one query stays small. */
-export const PURGE_LIMIT = 500;
+export const PURGE_LIMIT = 200;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

@@ -2,7 +2,14 @@ import { createDb, type Db } from '../../db/client';
 import type { Env } from '../../env';
 import { createRepositories, type Repositories } from '../../repositories';
 import { jobStateRepository } from '../../repositories/jobState';
-import { Budget, BudgetExhaustedError, meteredD1, meteredFetch, type Cost } from './budget';
+import {
+  Budget,
+  BudgetExhaustedError,
+  FETCH_TIMEOUT_MS,
+  meteredD1,
+  meteredFetch,
+  type Cost,
+} from './budget';
 
 /**
  * The scheduled dispatcher (architecture §8): one Cron Trigger every 5
@@ -125,10 +132,12 @@ const BOOKKEEPING_QUERIES = 4;
 /** No unit of work starts later than this after the tick took the lock. */
 export const TICK_DEADLINE_MS = 3 * 60_000;
 /**
- * A step that started with at least this much time left and was cut by the
- * deadline before any progress has a unit too slow for any tick: a failure.
+ * A step that started with at least this much time left (the tick's
+ * deadline less one fetch timeout: in practice, the first step to work in
+ * the tick) and was cut by the deadline before any progress has a unit too
+ * slow for any tick: a failure. A unit must finish well within this.
  */
-export const SLOW_UNIT_MS = TICK_DEADLINE_MS / 2;
+export const SLOW_UNIT_MS = TICK_DEADLINE_MS - FETCH_TIMEOUT_MS;
 /**
  * Longer than the deadline plus one fetch timeout: a live tick always
  * finishes inside its lease. A tick that dies keeps the lock this long.
@@ -299,10 +308,10 @@ function budgetCut(error: unknown, budget: Budget): BudgetExhaustedError['resour
   let e: unknown = error;
   for (let depth = 0; typeof e === 'object' && e !== null && depth < 10; depth++) {
     if (e instanceof BudgetExhaustedError) return e.resource;
-    // After the deadline any abort is the tick's own: workerd may report a
-    // cancelled body read as either name.
-    const name = (e as { name?: unknown }).name;
-    if ((name === 'TimeoutError' || name === 'AbortError') && budget.remainingMs() <= 0) {
+    // Only `AbortSignal.timeout` rejects with a TimeoutError; past the
+    // deadline it is the metered fetch's own timeout (here, cancelling the
+    // read of a body). Unverified on a real body read: see the plan.
+    if ((e as { name?: unknown }).name === 'TimeoutError' && budget.remainingMs() <= 0) {
       return 'time';
     }
     e = (e as { cause?: unknown }).cause;

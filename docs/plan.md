@@ -60,7 +60,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [ ] Postponement Notices; Weekly Digest.
 - [x] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
 - [ ] Healthchecks.io ping + self-alert after 3 failures; system status in Ajustes.
-- [ ] Measure CPU/subrequests per tick in staging; tune budgets.
+- [ ] Measure CPU/subrequests per tick in staging; tune budgets. Check that a metered response body cut off at the tick's deadline rejects with a `TimeoutError` in workerd (the dispatcher counts only that name as out of budget; architecture §8).
 
 - **Exit**: acceptance criteria 1, 3, 4, 5, 6, 8, 9 from the spec pass in production. Owner uses it daily.
 

@@ -29,6 +29,13 @@
       "when": 1797693591791,
       "tag": "0003_job_pass_start",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797695598536,
+      "tag": "0004_housekeeping_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -14,7 +14,7 @@ import {
 } from '../src/db/schema';
 import { PURGE_LIMIT, RETENTION } from '../src/repositories/housekeeping';
 import { runTick, type TickOptions } from '../src/services/scheduler/dispatcher';
-import { housekeeping } from '../src/services/scheduler/housekeeping';
+import { housekeeping, MAX_PURGES_PER_PASS } from '../src/services/scheduler/housekeeping';
 import { STEPS } from '../src/services/scheduler/steps';
 
 const db = createDb(env.DB);
@@ -180,6 +180,37 @@ describe('housekeeping step', () => {
       .from(jobState)
       .where(inArray(jobState.job, ['housekeeping']));
     expect(done).toMatchObject({ cursor: null, passStartedAt: null, lastSuccessAt: now });
+  });
+
+  it('stops a pass after MAX_PURGES_PER_PASS purges and goes on with the next one', async () => {
+    const now = nextNow();
+    const first = Math.floor(Math.random() * 1e9);
+    const rows = (MAX_PURGES_PER_PASS + 1) * PURGE_LIMIT;
+    // A full batch in telegram_updates alone keeps the pass going.
+    await db.run(sql`
+      with recursive n(i) as (select 0 union all select i + 1 from n where i < ${rows - 1})
+      insert into telegram_updates (update_id, processed_at)
+      select ${first} + i, ${now - RETENTION.telegramUpdates} from n`);
+    const left = async () =>
+      (
+        await db
+          .select({ n: sql<number>`count(*)` })
+          .from(telegramUpdates)
+          .where(
+            sql`${telegramUpdates.updateId} >= ${first} and ${telegramUpdates.updateId} < ${first + rows}`,
+          )
+      )[0]?.n ?? 0;
+
+    await tick(now);
+    expect(await left()).toBe(PURGE_LIMIT);
+    const [state] = await db
+      .select()
+      .from(jobState)
+      .where(inArray(jobState.job, ['housekeeping']));
+    expect(state).toMatchObject({ cursor: null, lastSuccessAt: now });
+    expect((await tick(now + 5 * 60_000)).ran).toEqual([]);
+    await tick(now + DAY);
+    expect(await left()).toBe(0);
   });
 
   it('runs once a day', async () => {

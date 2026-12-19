@@ -15,6 +15,7 @@ import {
   describeError,
   LOCK_LEASE_MS,
   runTick,
+  SLOW_UNIT_MS,
   TICK_DEADLINE_MS,
   type Step,
   type TickOptions,
@@ -733,7 +734,28 @@ describe('dispatcher, after review run 4', () => {
     expect((await states([late]))[late]).toMatchObject({ consecutiveFailures: 0 });
   });
 
-  it('counts a timeout with time left as a failure, and an abort after the deadline as out of budget', async () => {
+  it('draws the slow-unit line at exactly SLOW_UNIT_MS left', async () => {
+    const withLeft = async (leftMs: number) => {
+      let clockNow = t0;
+      const name = unique('boundary');
+      const eater: Step = {
+        name: unique('eater'),
+        everyMs: 0,
+        unitCost: {},
+        run: () => {
+          clockNow = t0 + TICK_DEADLINE_MS - leftMs;
+          return Promise.resolve({ cursor: null });
+        },
+      };
+      const step = cutShort(name, () => new BudgetExhaustedError('time'));
+      const r = await tick([eater, step], t0, { clock: () => clockNow });
+      return r.failed.includes(name);
+    };
+    expect(await withLeft(SLOW_UNIT_MS)).toBe(true);
+    expect(await withLeft(SLOW_UNIT_MS - 1)).toBe(false);
+  });
+
+  it('counts a timeout with time left, or a step’s own abort after the deadline, as a failure', async () => {
     // After a finished unit, so only the timeout's own classification decides.
     const hung = unique('hung');
     const step1: Step = {
@@ -760,8 +782,9 @@ describe('dispatcher, after review run 4', () => {
         return Promise.reject(new DOMException('body read cancelled', 'AbortError'));
       },
     };
+    // Not the metered fetch's timeout: an abort of the step's own.
     const r2 = await tick([step], t0, { clock: () => clockNow });
-    expect(r2).toMatchObject({ ran: [aborted], failed: [] });
+    expect(r2).toMatchObject({ ran: [], failed: [aborted] });
   });
 });
 
