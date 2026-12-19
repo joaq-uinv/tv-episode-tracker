@@ -41,8 +41,8 @@ export class Budget {
 
   private readonly clock: () => number;
   private readonly deadline: number;
-  /** Set by `meteredFetch` when a fetch's own timeout fires at the deadline. */
-  private deadlineAborted = false;
+  /** Abort reasons of metered fetches whose timeout fired at the deadline. */
+  private readonly deadlineReasons = new WeakSet<object>();
 
   constructor(
     private readonly limits: Required<Cost>,
@@ -52,14 +52,14 @@ export class Budget {
     this.deadline = time.deadline ?? Number.POSITIVE_INFINITY;
   }
 
-  /** Whether a metered fetch was aborted by the tick's deadline. */
-  get cutByDeadline(): boolean {
-    return this.deadlineAborted;
+  /** Whether `error` is the abort reason of a metered fetch cut by the deadline. */
+  isDeadlineCut(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && this.deadlineReasons.has(error);
   }
 
   /** Called by `meteredFetch` only. */
-  noteDeadlineAbort(): void {
-    this.deadlineAborted = true;
+  noteDeadlineAbort(reason: unknown): void {
+    if (typeof reason === 'object' && reason !== null) this.deadlineReasons.add(reason);
   }
 
   /** Milliseconds left before the deadline (0 once it has passed). */
@@ -126,12 +126,12 @@ export function meteredFetch(
     );
     const own = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const signal = own ? AbortSignal.any([own, timeout]) : timeout;
-    // The same signal also cancels the read of the body, after this returns:
-    // the budget remembers that the tick's deadline fired, so the dispatcher
-    // can tell that cut from a step's own timeout.
+    // The same signal also cancels the read of the body, after this returns,
+    // rejecting with the signal's reason: the budget remembers that reason
+    // object, so the dispatcher can tell that cut from any other timeout.
     if (byDeadline) {
       timeout.addEventListener('abort', () => {
-        if (!own?.aborted) budget.noteDeadlineAbort();
+        if (!own?.aborted) budget.noteDeadlineAbort(timeout.reason);
       });
     }
     try {

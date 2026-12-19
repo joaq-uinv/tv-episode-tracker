@@ -810,6 +810,29 @@ describe('dispatcher, after review run 4', () => {
     const r3 = await tick([step3], t0, { clock: () => clockNow });
     expect(r3).toMatchObject({ ran: [], failed: [ownTimeout] });
   });
+
+  it('counts a step’s own timeout as a failure even after a metered fetch’s deadline timer fired', async () => {
+    let clockNow = t0;
+    const name = unique('timer-fired');
+    const fake: typeof fetch = () => Promise.resolve(new Response('ok'));
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: { fetches: 1 },
+      async run(ctx) {
+        ctx.progress('1');
+        // A fetch in the deadline window that finishes at once…
+        clockNow = t0 + TICK_DEADLINE_MS - 20;
+        await (await ctx.fetch('https://example.com')).text();
+        // …whose timer still fires at the deadline.
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        clockNow = t0 + TICK_DEADLINE_MS;
+        throw new DOMException('my own timer', 'TimeoutError');
+      },
+    };
+    const r = await tick([step], t0, { fetch: fake, clock: () => clockNow });
+    expect(r).toMatchObject({ ran: [], failed: [name] });
+  });
 });
 
 describe('scheduled handler, failing tick', () => {
