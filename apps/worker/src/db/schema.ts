@@ -89,7 +89,7 @@ export const sessions = sqliteTable(
     expiresAt: integer('expires_at').notNull(),
     userAgent: text('user_agent'),
   },
-  (t) => [index('sessions_user_idx').on(t.userId)],
+  (t) => [index('sessions_user_idx').on(t.userId), index('sessions_expires_idx').on(t.expiresAt)],
 );
 
 export const CHALLENGE_PURPOSES = ['register', 'login'] as const;
@@ -256,7 +256,10 @@ export const appliedOps = sqliteTable(
     opId: text('op_id').notNull(),
     appliedAt: integer('applied_at').notNull().default(now),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.opId] })],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.opId] }),
+    index('applied_ops_applied_idx').on(t.appliedAt),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -264,13 +267,17 @@ export const appliedOps = sqliteTable(
 // ---------------------------------------------------------------------------
 
 /** Fixed-window request counters for auth routes (architecture §5.7). */
-export const rateLimits = sqliteTable('rate_limits', {
-  key: text('key').primaryKey(),
-  windowStart: integer('window_start').notNull(),
-  count: integer('count').notNull(),
-});
+export const rateLimits = sqliteTable(
+  'rate_limits',
+  {
+    key: text('key').primaryKey(),
+    windowStart: integer('window_start').notNull(),
+    count: integer('count').notNull(),
+  },
+  (t) => [index('rate_limits_window_idx').on(t.windowStart)],
+);
 
-/** Telegram webhook dedupe by update_id (spec FR-53). Purged after 7 days (Phase 1e). */
+/** Telegram webhook dedupe by update_id (spec FR-53). Purged after 7 days (housekeeping step). */
 export const telegramUpdates = sqliteTable(
   'telegram_updates',
   {

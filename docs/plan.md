@@ -58,9 +58,9 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [ ] `catalogRefresh` (updates endpoint + per-show refresh, `episode_air_history`).
 - [ ] `detectAired` → alerts with Quiet Hours; `deliverAlerts` (Release Batch grouping, at-least-once); the alert buttons "mark up to here" (`t`) and "list the Batch" (`l`) (spec FR-51, architecture §9).
 - [ ] Postponement Notices; Weekly Digest.
-- [ ] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
+- [x] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
 - [ ] Healthchecks.io ping + self-alert after 3 failures; system status in Ajustes.
-- [ ] Measure CPU/subrequests per tick in staging; tune budgets.
+- [ ] Measure CPU/subrequests per tick in staging; tune budgets. Check that a metered response body cut off at the tick's deadline rejects with the abort signal's own reason in workerd (the dispatcher counts a body-read cut as out of budget only then; architecture §8).
 
 - **Exit**: acceptance criteria 1, 3, 4, 5, 6, 8, 9 from the spec pass in production. Owner uses it daily.
 

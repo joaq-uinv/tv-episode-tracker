@@ -5,6 +5,27 @@ import tseslint from 'typescript-eslint';
 const SECURITY_ONLY =
   'Only src/security/** may mint a UserId; take a UserId parameter instead (architecture §5).';
 
+/**
+ * The minter itself, and the security folder's index (a barrel could
+ * re-export it). Other security modules (sessions, passkeys, rate limit)
+ * hand out a UserId only after verifying a credential, so routes may import
+ * them.
+ */
+const MINTER = {
+  regex: '(^|/)security(/(index|mintUserId)(\\.[jt]s)?)?$',
+  message: SECURITY_ONLY,
+};
+
+/**
+ * The purges by age that skip UserId (architecture §5), and the step that
+ * runs them: the scheduler only. Any module named housekeeping, so a
+ * sibling re-export (`./housekeeping` in a repositories barrel) is caught.
+ */
+const HOUSEKEEPING = {
+  regex: '(^|/)housekeeping(\\.[jt]s)?$',
+  message: 'Only the scheduler may purge across Users (architecture §5).',
+};
+
 export default tseslint.config(
   {
     ignores: [
@@ -46,16 +67,7 @@ export default tseslint.config(
       'no-restricted-imports': [
         'error',
         {
-          patterns: [
-            {
-              // The minter itself, and the security folder's index (a barrel
-              // could re-export it). Other security modules (sessions,
-              // passkeys, rate limit) hand out a UserId only after verifying
-              // a credential, so routes may import them.
-              regex: '(^|/)security(/(index|mintUserId)(\\.[jt]s)?)?$',
-              message: SECURITY_ONLY,
-            },
-          ],
+          patterns: [MINTER, HOUSEKEEPING],
         },
       ],
       'no-restricted-syntax': [
@@ -70,7 +82,18 @@ export default tseslint.config(
           selector: 'ImportExpression[source.value=/security/]',
           message: SECURITY_ONLY,
         },
+        {
+          selector: 'ImportExpression[source.value=/housekeeping/]',
+          message: HOUSEKEEPING.message,
+        },
       ],
+    },
+  },
+  {
+    // The scheduler runs the housekeeping step; it still may not mint a UserId.
+    files: ['apps/worker/src/services/scheduler/**/*.ts'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [MINTER] }],
     },
   },
 );
