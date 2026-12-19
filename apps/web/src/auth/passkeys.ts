@@ -57,7 +57,7 @@ export function bootstrapErrorMessage(error: unknown): string {
       return 'La cuenta ya está configurada. Volvé e ingresá con tu passkey o con un código de recuperación.';
     }
     if (status === 401) {
-      return 'El token no coincide con el que cargaste en el servidor (BOOTSTRAP_TOKEN).';
+      return 'El token no coincide, o el servidor no tiene un token de configuración válido (32 caracteres o más).';
     }
   }
   return authErrorMessage(error);

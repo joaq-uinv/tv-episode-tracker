@@ -133,7 +133,7 @@ The main defence against leaks between Users is structural:
 
 | Method & path | Purpose |
 |---|---|
-| `POST /auth/passkey/register/options`, `POST /auth/passkey/register/verify` | Register passkey (first one only with the `BOOTSTRAP_TOKEN` secret the Owner sets before the first sign-in, and only while no User exists; later ones require a session). Once a User exists, a request with a bootstrap token and no session gets `409 already_bootstrapped` without the token being checked. Surrounding whitespace in the stored secret is ignored. The first registration returns the 10 recovery codes once |
+| `POST /auth/passkey/register/options`, `POST /auth/passkey/register/verify` | Register passkey (first one only with the `BOOTSTRAP_TOKEN` secret the Owner sets before the first sign-in, and only while no User exists; later ones require a session). Once a User exists, a request with a bootstrap token and no session gets `409 already_bootstrapped` without the token being checked. Whitespace around the stored secret and the presented token is ignored; the 32-character minimum applies after trimming. The first registration returns the 10 recovery codes once |
 | `POST /auth/passkey/login/options`, `POST /auth/passkey/login/verify` | Sign in (public) |
 | `POST /auth/recovery` | Sign in with a recovery code (public, rate-limited) |
 | `POST /auth/logout` | End session |

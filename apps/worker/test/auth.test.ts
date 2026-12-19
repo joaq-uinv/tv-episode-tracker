@@ -53,6 +53,9 @@ describe('bootstrap: the very first passkey', () => {
     expect(await bootstrapAllowed(db, `${TOKEN}\n`, TOKEN)).toBe(true);
     expect(await bootstrapAllowed(db, ` ${TOKEN}\r\n`, ` ${TOKEN} `)).toBe(true);
     expect(await bootstrapAllowed(db, ' '.repeat(40), '')).toBe(false);
+    // The minimum length applies after trimming: padding cannot meet it.
+    const short = TOKEN.slice(0, 31);
+    expect(await bootstrapAllowed(db, `${short}${' '.repeat(10)}`, short)).toBe(false);
   });
 
   it('creates the Owner once, with a session and 10 recovery codes, even when raced', async () => {
@@ -199,6 +202,14 @@ describe('passkey sign-in', () => {
 });
 
 describe('managing passkeys', () => {
+  it('lets a signed-in Owner add a passkey even when the request carries a bootstrap token', async () => {
+    const c = client();
+    await signIn(c, owner.key);
+    const { res, started } = await registerOptions(c, { bootstrapToken: TOKEN });
+    expect(res.status).toBe(200);
+    expect(started.options.excludeCredentials?.map((e) => e.id)).toContain(owner.key.id);
+  });
+
   it('adds a second passkey while signed in, lists and revokes it', async () => {
     const c = client();
     await signIn(c, owner.key);

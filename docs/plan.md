@@ -31,7 +31,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Passkey registration (bootstrap token for the first one) and login; sessions; logout; list/revoke passkeys.
 - [x] Recovery codes (generate, hash, use once).
 - [x] Origin check, CSP, rate limit on auth routes.
-- [ ] Owner: before the first sign-in on each environment, `wrangler secret put BOOTSTRAP_TOKEN --env <env>` with a random value of at least 32 characters (e.g. `openssl rand -base64 32`); it is refused once the Owner exists, and the Owner deletes it after the first sign-in (`wrangler secret delete BOOTSTRAP_TOKEN --env <env>`). Once a custom domain exists, set `APP_ORIGIN` to it (architecture §5.7).
+- [ ] Owner: before the first sign-in on each environment, `wrangler secret put BOOTSTRAP_TOKEN --env <env>` with a random value of at least 32 characters (e.g. `openssl rand -base64 32`); once the Owner exists it is refused and the setup form says the account is already set up (409), and the Owner deletes it after the first sign-in (`wrangler secret delete BOOTSTRAP_TOKEN --env <env>`). Once a custom domain exists, set `APP_ORIGIN` to it (architecture §5.7).
 
 ### 1b. Catalog & tracking
 - [x] `CatalogProvider` + TVmaze implementation (search, show with episodes, updates) with fixtures (built in TVmaze's documented shape; re-check against live payloads once staging can reach TVmaze).

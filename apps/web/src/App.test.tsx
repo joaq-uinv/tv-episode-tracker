@@ -66,11 +66,11 @@ describe('first-time setup', () => {
     });
   });
 
-  it('says the token does not match on a 401', async () => {
+  it('says the token does not match, or the server has no usable token, on a 401', async () => {
     await submitToken(401, { error: 'unauthorized' });
     expect(
       await screen.findByText(
-        'El token no coincide con el que cargaste en el servidor (BOOTSTRAP_TOKEN).',
+        'El token no coincide, o el servidor no tiene un token de configuración válido (32 caracteres o más).',
       ),
     ).toBeTruthy();
   });
