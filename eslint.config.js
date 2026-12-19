@@ -17,13 +17,14 @@ const MINTER = {
 };
 
 /**
- * The purges by age that skip UserId (architecture §5), and the step that
- * runs them: the scheduler only. Any module named housekeeping, so a
- * sibling re-export (`./housekeeping` in a repositories barrel) is caught.
+ * The scheduler's queries that skip UserId (architecture §5) — the purges
+ * by age and the refresh candidates — and the steps that run them: the
+ * scheduler only. Matched by module name, so a sibling re-export
+ * (`./housekeeping` in a repositories barrel) is caught.
  */
-const HOUSEKEEPING = {
-  regex: '(^|/)housekeeping(\\.[jt]s)?$',
-  message: 'Only the scheduler may purge across Users (architecture §5).',
+const SCHEDULER_ONLY = {
+  regex: '(^|/)(housekeeping|catalogRefresh)(\\.[jt]s)?$',
+  message: 'Only the scheduler may query across Users (architecture §5).',
 };
 
 export default tseslint.config(
@@ -67,7 +68,7 @@ export default tseslint.config(
       'no-restricted-imports': [
         'error',
         {
-          patterns: [MINTER, HOUSEKEEPING],
+          patterns: [MINTER, SCHEDULER_ONLY],
         },
       ],
       'no-restricted-syntax': [
@@ -83,8 +84,8 @@ export default tseslint.config(
           message: SECURITY_ONLY,
         },
         {
-          selector: 'ImportExpression[source.value=/housekeeping/]',
-          message: HOUSEKEEPING.message,
+          selector: 'ImportExpression[source.value=/housekeeping|catalogRefresh/]',
+          message: SCHEDULER_ONLY.message,
         },
       ],
     },

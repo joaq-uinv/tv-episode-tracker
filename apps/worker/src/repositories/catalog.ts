@@ -1,7 +1,7 @@
 import { airedAt } from '@tet/shared';
-import { and, asc, eq, exists, gt, sql } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
-import { episodes, shows, trackedShows } from '../db/schema';
+import { episodes, shows } from '../db/schema';
 import type { CatalogEpisode, CatalogShow, CatalogShowSummary } from '../providers/catalog';
 
 /**
@@ -54,39 +54,6 @@ export function catalogRepository(db: Db) {
         .from(episodes)
         .where(eq(episodes.showId, showId))
         .orderBy(asc(episodes.season), asc(episodes.number), asc(episodes.id));
-    },
-
-    /**
-     * Tracked Shows after `afterId`, in id order, for the `catalogRefresh`
-     * step (architecture §8). Reads `tracked_shows` only to ask whether
-     * anyone tracks a Show; it returns Catalog fields, never user data
-     * (architecture §5).
-     */
-    refreshCandidates(
-      afterId: number,
-      limit: number,
-    ): Promise<Pick<ShowRow, 'id' | 'tvmazeId' | 'catalogUpdatedAt' | 'refreshedAt'>[]> {
-      return db
-        .select({
-          id: shows.id,
-          tvmazeId: shows.tvmazeId,
-          catalogUpdatedAt: shows.catalogUpdatedAt,
-          refreshedAt: shows.refreshedAt,
-        })
-        .from(shows)
-        .where(
-          and(
-            gt(shows.id, afterId),
-            exists(
-              db
-                .select({ one: sql`1` })
-                .from(trackedShows)
-                .where(eq(trackedShows.showId, shows.id)),
-            ),
-          ),
-        )
-        .orderBy(asc(shows.id))
-        .limit(limit);
     },
 
     /** Records a refresh attempt that found nothing to store. */

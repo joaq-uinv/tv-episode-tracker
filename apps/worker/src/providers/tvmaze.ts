@@ -1,4 +1,5 @@
 import {
+  CatalogDataError,
   CatalogUnavailableError,
   type CatalogEpisode,
   type CatalogProvider,
@@ -113,7 +114,11 @@ export function tvmazeProvider(
         Number(res.headers.get('Retry-After')) || 10,
       );
     }
-    if (!res.ok) throw new CatalogUnavailableError(`TVmaze answered ${res.status}`);
+    if (!res.ok) {
+      // A 5xx is an outage; another 4xx is about this request alone.
+      const Err = res.status >= 500 ? CatalogUnavailableError : CatalogDataError;
+      throw new Err(`TVmaze answered ${res.status}`);
+    }
     try {
       return await res.json();
     } catch (error) {
@@ -141,10 +146,10 @@ export function tvmazeProvider(
       ]);
       if (!isObj(show)) return undefined;
       const parsed = fullShow(show);
-      if (!parsed) throw new CatalogUnavailableError('TVmaze show payload without id or name');
+      if (!parsed) throw new CatalogDataError('TVmaze show payload without id or name');
       // A known Show without an Episode list is a bad answer, not an empty
       // Show: storing it would mark the Show loaded with no Episodes.
-      if (!Array.isArray(eps)) throw new CatalogUnavailableError('TVmaze episode list missing');
+      if (!Array.isArray(eps)) throw new CatalogDataError('TVmaze episode list missing');
       return { show: parsed, episodes: episodes(eps) };
     },
 

@@ -231,3 +231,112 @@ describe('catalogRefresh with nothing tracked', () => {
     expect(fake.calls).toEqual([]);
   });
 });
+
+describe('catalogRefresh, after review run 1', () => {
+  const historyFor = async (showId: number) => {
+    const eps = await db
+      .select({ id: episodes.id })
+      .from(episodes)
+      .where(eq(episodes.showId, showId));
+    return db
+      .select()
+      .from(episodeAirHistory)
+      .where(
+        inArray(
+          episodeAirHistory.episodeId,
+          eps.map((e) => e.id),
+        ),
+      );
+  };
+
+  it('records a dated Episode losing its date and an undated one getting one, once each', async () => {
+    const base = tvmazeBase + 10;
+    const s = await seedShow({
+      loadedAt: T0 - DAY,
+      episodes: [tvEpisode(base + 1, 1, 1, 3, T0), tvEpisode(base + 2, 1, 2, null, T0)],
+    });
+    expect(await historyFor(s.id)).toEqual([]); // the first load records nothing
+    fake.shows.get(s.tvmazeId)!.episodes = [
+      tvEpisode(base + 1, 1, 1, null, T0),
+      tvEpisode(base + 2, 1, 2, 5, T0),
+    ];
+    await tick(T0);
+    // A later refresh with the same data records nothing more.
+    await tick(T0 + DAY);
+    const rows = await historyFor(s.id);
+    expect(rows.map((r) => [r.previousAiredAt, r.newAiredAt]).sort()).toEqual(
+      [
+        [T0 + 3 * DAY, null],
+        [null, T0 + 5 * DAY],
+      ].sort(),
+    );
+  });
+
+  it('refreshes a Show tracked by two Users once', async () => {
+    const s = await seedShow({ loadedAt: T0 - DAY });
+    const other = `user-${crypto.randomUUID()}`;
+    await db.insert(users).values({ id: other, displayName: 'O' });
+    await db.insert(trackedShows).values({ userId: other, showId: s.id, status: 'paused' });
+    await tick(T0);
+    expect(fake.calls).toEqual([
+      '/updates/shows?since=day',
+      `/shows/${s.tvmazeId}`,
+      `/shows/${s.tvmazeId}/episodes?specials=1`,
+    ]);
+  });
+
+  it('loads a tracked Show that was never loaded', async () => {
+    const tvmazeId = (tvmazeBase += 10);
+    fake.shows.set(tvmazeId, {
+      show: tvShow(tvmazeId, 'Nueva'),
+      episodes: [tvEpisode(tvmazeId + 1, 1, 1, 2, T0)],
+    });
+    const ids = await catalogRepository(db).saveSummaries([
+      { tvmazeId, name: 'Nueva', premiered: null, network: null, posterUrl: null },
+    ]);
+    const id = ids.get(tvmazeId)!;
+    await db.insert(trackedShows).values({ userId, showId: id, status: 'watching' });
+    await tick(T0);
+    expect(await refreshedAt(id)).toBe(T0);
+    expect(await db.select().from(episodes).where(eq(episodes.showId, id))).toHaveLength(1);
+  });
+
+  it('fails on a TVmaze outage mid-pass and resumes at the Show it could not refresh', async () => {
+    const a = await seedShow({ loadedAt: T0 - DAY });
+    const b = await seedShow({ loadedAt: T0 - DAY });
+    fake.failing.add(b.tvmazeId);
+    const r = await tick(T0);
+    expect(r).toMatchObject({ ran: [], failed: ['catalogRefresh'] });
+    const [state] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
+    expect(state).toMatchObject({ cursor: String(a.id), consecutiveFailures: 1 });
+    expect(await refreshedAt(a.id)).toBe(T0);
+
+    fake.failing.clear();
+    fake.calls.length = 0;
+    await tick(T0 + 5 * 60_000);
+    expect(fake.calls).toEqual([
+      '/updates/shows?since=day',
+      `/shows/${b.tvmazeId}`,
+      `/shows/${b.tvmazeId}/episodes?specials=1`,
+    ]);
+    expect(await refreshedAt(b.id)).toBe(T0 + 5 * 60_000);
+  });
+
+  it('skips a Show TVmaze answers unusably for, and goes on with the next one', async () => {
+    const poison = await seedShow({ loadedAt: T0 - DAY });
+    const next = await seedShow({ loadedAt: T0 - DAY });
+    fake.shows.get(poison.tvmazeId)!.episodes = { not: 'a list' } as unknown as unknown[];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const r = await tick(T0);
+    expect(r).toMatchObject({ ran: ['catalogRefresh'], failed: [] });
+    expect(await refreshedAt(poison.id)).toBe(T0);
+    expect(await refreshedAt(next.id)).toBe(T0);
+    expect(String(warn.mock.calls[0]?.[0])).toContain('episode list missing');
+    // Retried a day later, not every hour.
+    fake.calls.length = 0;
+    await tick(T0 + HOUR);
+    expect(fake.calls).toEqual(['/updates/shows?since=day']);
+    await tick(T0 + DAY);
+    expect(fake.calls).toContain(`/shows/${poison.tvmazeId}`);
+  });
+});
