@@ -305,7 +305,7 @@ export async function runTick(
  * (Drizzle and the API clients wrap errors): a refusal by the budget, or a
  * metered request (or the read of its body) aborted at the tick's deadline.
  */
-function budgetCut(error: unknown, budget: Budget): BudgetExhaustedError['resource'] | null {
+export function budgetCut(error: unknown, budget: Budget): BudgetExhaustedError['resource'] | null {
   let e: unknown = error;
   for (let depth = 0; typeof e === 'object' && e !== null && depth < 10; depth++) {
     if (e instanceof BudgetExhaustedError) return e.resource;

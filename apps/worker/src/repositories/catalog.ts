@@ -57,10 +57,31 @@ export function catalogRepository(db: Db) {
     },
 
     /**
+     * Records a refresh attempt that found nothing to store, and that the
+     * Catalog change seen at `catalogChangedAt` (if any) was looked at, so
+     * neither rule makes the Show due again before 24 h.
+     */
+    async markRefreshed(showId: number, now: number, catalogChangedAt?: number): Promise<void> {
+      await db
+        .update(shows)
+        .set({
+          refreshedAt: now,
+          ...(catalogChangedAt === undefined
+            ? {}
+            : {
+                catalogUpdatedAt: sql`max(coalesce(${shows.catalogUpdatedAt}, 0), ${catalogChangedAt})`,
+              }),
+        })
+        .where(eq(shows.id, showId));
+    },
+
+    /**
      * Stores a Show and all its Episodes from the Catalog, computing each
-     * Episode's effective air instant. One D1 batch: the Show row and every
-     * Episode (sent as one JSON parameter, so a Show with hundreds of
-     * Episodes is still two statements).
+     * Episode's effective air instant, and records in `episode_air_history`
+     * every stored Episode whose air instant changed. One D1 batch (one
+     * transaction): the history, the Show row and every Episode, sent as one
+     * JSON parameter, so a Show with hundreds of Episodes is still three
+     * statements.
      */
     async saveShow(
       showId: number,
@@ -84,7 +105,18 @@ export function catalogRepository(db: Db) {
         };
       });
       const d1 = db.$client;
+      const payload = JSON.stringify(eps);
       await d1.batch([
+        // Before the upsert, which overwrites the old instants.
+        d1
+          .prepare(
+            `insert into episode_air_history (episode_id, previous_aired_at, new_aired_at, detected_at)
+             select e.id, e.aired_at, j.value ->> 'a', ?3
+             from json_each(?2) j
+             join episodes e on e.tvmaze_id = j.value ->> 't' and e.show_id = ?1
+             where e.aired_at is not (j.value ->> 'a')`,
+          )
+          .bind(showId, payload, now),
         d1
           .prepare(
             `update shows set tvdb_id = ?, imdb_id = ?, name = ?, status = ?, network_country = ?,
@@ -121,7 +153,7 @@ export function catalogRepository(db: Db) {
                runtime = excluded.runtime, is_special = excluded.is_special
              where episodes.show_id = excluded.show_id`,
           )
-          .bind(showId, JSON.stringify(eps)),
+          .bind(showId, payload),
       ]);
     },
   };

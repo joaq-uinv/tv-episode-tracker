@@ -74,6 +74,10 @@ export interface FakeTvmaze {
   updates: Record<string, unknown>;
   calls: string[];
   status?: number;
+  /** Show ids whose `/shows/:id` answers 503. */
+  failing: Set<number>;
+  /** Show ids whose `/shows/:id` answers 429. */
+  limited: Set<number>;
 }
 
 /** Answers TVmaze URLs from `data`; any other fetch fails the test. */
@@ -83,6 +87,8 @@ export function fakeTvmaze(data: Partial<FakeTvmaze> = {}): FakeTvmaze {
     search: data.search ?? new Map<string, number[]>(),
     updates: data.updates ?? {},
     calls: [],
+    failing: data.failing ?? new Set<number>(),
+    limited: data.limited ?? new Set<number>(),
   };
   vi.spyOn(globalThis, 'fetch').mockImplementation((input) => Promise.resolve(answer(input)));
   function answer(input: RequestInfo | URL): Response {
@@ -97,6 +103,8 @@ export function fakeTvmaze(data: Partial<FakeTvmaze> = {}): FakeTvmaze {
       return json(ids.map((id) => ({ score: 0.9, show: state.shows.get(id)?.show })));
     }
     if ((m = /^\/shows\/(\d+)$/.exec(url.pathname))) {
+      if (state.failing.has(Number(m[1]))) return new Response('{}', { status: 503 });
+      if (state.limited.has(Number(m[1]))) return new Response('{}', { status: 429 });
       const s = state.shows.get(Number(m[1]));
       return s ? json(s.show) : new Response('{"name":"Not Found"}', { status: 404 });
     }

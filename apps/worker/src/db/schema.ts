@@ -199,6 +199,27 @@ export const episodes = sqliteTable(
   ],
 );
 
+/**
+ * Changes of an Episode's effective air instant seen by a Catalog refresh
+ * (architecture §4, §8), for Postponement Notices.
+ */
+export const episodeAirHistory = sqliteTable(
+  'episode_air_history',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    episodeId: integer('episode_id')
+      .notNull()
+      .references(() => episodes.id, { onDelete: 'cascade' }),
+    previousAiredAt: integer('previous_aired_at'),
+    newAiredAt: integer('new_aired_at'),
+    detectedAt: integer('detected_at').notNull(),
+  },
+  (t) => [
+    index('episode_air_history_episode_idx').on(t.episodeId),
+    index('episode_air_history_detected_idx').on(t.detectedAt),
+  ],
+);
+
 // ---------------------------------------------------------------------------
 // Tracking (user-owned).
 // ---------------------------------------------------------------------------

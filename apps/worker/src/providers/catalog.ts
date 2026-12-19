@@ -59,3 +59,23 @@ export class CatalogUnavailableError extends Error {
     this.name = 'CatalogUnavailableError';
   }
 }
+
+/** The Catalog asked us to slow down. */
+export class CatalogRateLimitError extends CatalogUnavailableError {
+  constructor(retryAfterSeconds: number) {
+    super('Catalog rate limit', retryAfterSeconds);
+    this.name = 'CatalogRateLimitError';
+  }
+}
+
+/**
+ * The Catalog answered, but not usably for this one item (a client error
+ * that is about the request, such as 400, 410 or 422, or a payload missing
+ * required parts). Retrying soon would get the same answer.
+ */
+export class CatalogDataError extends CatalogUnavailableError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CatalogDataError';
+  }
+}

@@ -55,7 +55,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 
 ### 1e. Scheduler & alerts
 - [x] Dispatcher with budget + cursors; `job_state` (metered `fetch` and D1, per-step cadence, lock; no steps yet).
-- [ ] `catalogRefresh` (updates endpoint + per-show refresh, `episode_air_history`).
+- [x] `catalogRefresh` (updates endpoint + per-show refresh, `episode_air_history`).
 - [ ] `detectAired` → alerts with Quiet Hours; `deliverAlerts` (Release Batch grouping, at-least-once); the alert buttons "mark up to here" (`t`) and "list the Batch" (`l`) (spec FR-51, architecture §9).
 - [ ] Postponement Notices; Weekly Digest.
 - [x] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
