@@ -11,6 +11,17 @@ import { mintUserId } from './mintUserId';
  * codes, and signed callback data.
  */
 
+/** setWebhook accepts 1–256 characters of A-Z, a-z, 0-9, _ and -; we ask for at least 32. */
+const MIN_SECRET_LENGTH = 32;
+
+/** True when the bot's token and a long enough webhook secret are set (architecture §9). */
+export const telegramConfigured = (env: {
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_WEBHOOK_SECRET?: string;
+}) =>
+  Boolean(env.TELEGRAM_BOT_TOKEN) &&
+  (env.TELEGRAM_WEBHOOK_SECRET?.length ?? 0) >= MIN_SECRET_LENGTH;
+
 /** True when the webhook request carries the secret given to setWebhook. */
 export async function webhookSecretValid(header: string | undefined, secret: string) {
   return header !== undefined && (await secretsEqual(header, secret));

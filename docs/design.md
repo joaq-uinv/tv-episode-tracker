@@ -87,11 +87,16 @@ Salió hoy 23:00
 Release Batch:
 
 ```
-📺 Ciudad Norte — Temporada 2 completa
-8 capítulos nuevos
+📺 Ciudad Norte · 8 capítulos nuevos (T2)
+Salió hoy 04:00
 
-[📋 Ver lista]  [✅ Marcar todos]
+S02E01 · "Piloto"
+…
+
+[📂 Ver temporada]
 ```
+
+Until the alert buttons item of plan 1e, a single-Episode alert shows only `[✅ Visto]`, and a Release Batch the season button; that item adds `[📋 Pendientes de la serie]`, and `[📋 Ver lista]` with `[✅ Vistos hasta S02E08]` (mark up to here) in place of the season button.
 
 After tapping ✅, the message is edited: `✅ Visto · S02E05` + `[↩️ Desmarcar]`.
 

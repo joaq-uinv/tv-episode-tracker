@@ -9,7 +9,8 @@ export interface InlineButton {
 export type InlineKeyboard = InlineButton[][];
 
 export interface TelegramClient {
-  sendMessage(chatId: number, text: string, keyboard?: InlineKeyboard): Promise<void>;
+  /** Sends a message; answers its message id (null if Telegram did not say). */
+  sendMessage(chatId: number, text: string, keyboard?: InlineKeyboard): Promise<number | null>;
   editMessage(
     chatId: number,
     messageId: number,
@@ -63,7 +64,10 @@ export function telegramClient(
   const done = () => undefined;
   return {
     sendMessage: (chatId, text, keyboard) =>
-      call('sendMessage', { chat_id: chatId, text, ...markup(keyboard) }).then(done),
+      call('sendMessage', { chat_id: chatId, text, ...markup(keyboard) }).then((result) => {
+        const id = (result as { message_id?: unknown } | undefined)?.message_id;
+        return typeof id === 'number' ? id : null;
+      }),
     editMessage: (chatId, messageId, text, keyboard) =>
       call('editMessageText', {
         chat_id: chatId,
