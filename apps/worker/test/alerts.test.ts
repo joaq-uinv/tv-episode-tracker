@@ -20,6 +20,7 @@ import { verifyCallback } from '../src/security/telegram';
 import { catalogRefresh } from '../src/services/scheduler/catalogRefresh';
 import {
   deliverAlerts,
+  MAX_BROKEN_ATTEMPTS,
   MAX_SENDS_PER_CHAT,
   MAX_SENDS_PER_TICK,
 } from '../src/services/scheduler/deliverAlerts';
@@ -408,6 +409,45 @@ describe('detectAired', () => {
     expect(history).toHaveLength(1);
   });
 
+  it('announces an Episode listed after it Aired even if the Show had no Episodes yet', async () => {
+    const u = await user();
+    const s = await show(); // loaded before (refreshed_at set), with no Episodes
+    await track(u.id, s);
+    const [row] = await db.select().from(shows).where(eq(shows.id, s));
+    const airstamp = new Date(T - HOUR).toISOString();
+    await catalogRepository(db).saveShow(
+      s,
+      {
+        tvmazeId: row!.tvmazeId,
+        tvdbId: null,
+        imdbId: null,
+        name: 'El Faro',
+        status: 'Running',
+        networkCountry: null,
+        networkTimeZone: null,
+        posterUrl: null,
+        backgroundUrl: null,
+        updatedAt: null,
+      },
+      [
+        {
+          tvmazeId: row!.tvmazeId + 77,
+          season: 1,
+          number: 1,
+          name: null,
+          airdate: airstamp.slice(0, 10),
+          airtime: airstamp.slice(11, 16),
+          airstamp,
+          runtime: null,
+          isSpecial: false,
+        },
+      ],
+      T - MIN,
+    );
+    await detectWindow(T - 5 * MIN, T);
+    expect(await alertsOf(u.id)).toHaveLength(1);
+  });
+
   it('pages through many Batches and resumes after the last one handled', async () => {
     const u = await user();
     const s = await show();
@@ -637,6 +677,32 @@ describe('deliverAlerts', () => {
       expect((await alertRow(a)).status).toBe('sent');
     },
   );
+
+  it(`gives up an alert answered with a 400 ${MAX_BROKEN_ATTEMPTS} times, but never on a bad token`, async () => {
+    const tg = fakeTelegram();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const poison = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 1 })]);
+    const token = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 2 })]);
+    await db
+      .update(alerts)
+      .set({ attempts: MAX_BROKEN_ATTEMPTS - 1 })
+      .where(inArray(alerts.id, [poison, token]));
+    tg.failures.push({ status: 400, description: 'Bad Request: something new' });
+    expect(await deliver(T)).toMatchObject({ failed: ['deliverAlerts'] });
+    expect(await alertRow(poison)).toMatchObject({
+      status: 'failed',
+      attempts: MAX_BROKEN_ATTEMPTS,
+    });
+    tg.failures.push({ status: 401, description: 'Unauthorized' });
+    expect(await deliver(T + 5 * MIN)).toMatchObject({ failed: ['deliverAlerts'] });
+    expect(await alertRow(token)).toMatchObject({
+      status: 'pending',
+      attempts: MAX_BROKEN_ATTEMPTS,
+    });
+  });
 
   it('retries a failed send no earlier than the end of the User’s Quiet Hours', async () => {
     const tg = fakeTelegram();

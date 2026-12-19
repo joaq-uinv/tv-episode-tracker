@@ -15,6 +15,13 @@ export const MAX_SENDS_PER_TICK = 20;
  * rest follow on the next ticks, 5 minutes apart.
  */
 export const MAX_SENDS_PER_CHAT = 5;
+/**
+ * Tries after which an alert Telegram keeps answering with a 400 not about
+ * the chat (our own malformed request, a wording we do not know) is given up
+ * as `failed`: about four hours of backoff, logged each time. A 401 or 404
+ * (a bad token) is never given up: it fails every tick until fixed.
+ */
+export const MAX_BROKEN_ATTEMPTS = 6;
 /** Consecutive failed sends (not refusals) that mean Telegram is down. */
 const MAX_RETRIES_IN_A_ROW = 2;
 /** A failed send is retried after 5 minutes, doubling up to an hour; never dropped (FR-33). */
@@ -45,8 +52,10 @@ const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEN
  * - A rate limit (429): the run stops cleanly; the rest wait for the next tick.
  * - Any other refusal (401 for a bad token, 404, our own 400), or a message
  *   that cannot be built: the alert is retried after a backoff, behind the
- *   others, and the run fails there; nothing is lost, one bad alert cannot
- *   hold back the rest, and the failures count towards the self-alert.
+ *   others, and the run fails there; one bad alert cannot hold back the
+ *   rest, and the failures count towards the self-alert. An alert answered
+ *   with such a 400 six times (about four hours) is given up as `failed`; a
+ *   bad token (401, 404) is never given up.
  * - A 5xx or a network error: the alert is retried after a backoff (Quiet
  *   Hours applied again) and the run goes on; two in a row mean Telegram is
  *   down, and the run fails there.
@@ -128,6 +137,12 @@ export const deliverAlerts: Step = {
             return { cursor: last };
           }
           if (outcome === 'transient' && ++retriesInARow >= MAX_RETRIES_IN_A_ROW) throw error;
+          if (badRequest(error) && alert.attempts + 1 >= MAX_BROKEN_ATTEMPTS) {
+            console.warn(JSON.stringify({ deliverAlerts: 'given up', alertId: alert.id, why }));
+            await queue.finish(alert.id, 'failed', ctx.now, null);
+            handled(alert.id);
+            throw error;
+          }
           console.warn(JSON.stringify({ deliverAlerts: 'retry later', alertId: alert.id, why }));
           const retryAt = ctx.now + Math.min(RETRY_BASE_MS * 2 ** alert.attempts, RETRY_MAX_MS);
           await queue.retryLater(alert.id, deliverAfter(retryAt, alert));
@@ -143,6 +158,9 @@ export const deliverAlerts: Step = {
     }
   },
 };
+
+/** A 400 from Telegram: about this request, so it may never be accepted. */
+const badRequest = (error: unknown) => error instanceof TelegramError && error.status === 400;
 
 /** Telegram's descriptions for a chat that will refuse every message. */
 const CHAT_GONE =
