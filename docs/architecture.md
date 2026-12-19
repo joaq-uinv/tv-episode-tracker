@@ -25,10 +25,9 @@ A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram we
 │   │   ├── src/
 │   │   │   ├── index.ts           # fetch + scheduled entry points
 │   │   │   ├── http/              # routes (thin): auth, shows, episodes, settings, telegram
-│   │   │   ├── services/          # use cases: tracking, alerts, traktSync, catalogRefresh, linking
+│   │   │   ├── services/          # use cases: tracking, alerts, traktSync, catalogRefresh, linking; scheduler/ = dispatcher, budget and job steps
 │   │   │   ├── repositories/      # the ONLY layer that touches D1; every user-owned method takes userId (catalog.ts: shared Shows/Episodes, no userId)
 │   │   │   ├── providers/         # CatalogProvider (TVmaze), TraktClient, TelegramClient, Notifier
-│   │   │   ├── jobs/              # scheduled job steps with cursors and budgets
 │   │   │   └── security/          # sessions, WebAuthn, recovery codes, rate limit, web hardening, crypto (AES-GCM), HMAC for callback data
 │   │   ├── migrations/            # Drizzle-generated SQL
 │   │   └── wrangler.toml
@@ -113,7 +112,7 @@ Catalog rows that a User tracks or has marked are never deleted: foreign keys fr
 
 | Table | Purpose |
 |---|---|
-| `job_state` | PK `job`; `cursor`, `last_success_at`, `consecutive_failures`, `last_error`, `last_self_alert_at` |
+| `job_state` | PK `job`; `cursor`, `pass_started_at`, `last_success_at`, `consecutive_failures`, `last_error`, `last_self_alert_at` (§8) |
 | `telegram_updates` | PK `update_id`, `processed_at` (TTL 7 days) |
 | `rate_limits` | PK `key` (`<bucket>:<client>`), `window_start`, `count` — fixed-window counters for auth routes |
 
@@ -176,14 +175,22 @@ The main defence against leaks between Users is structural:
 
 ## 8. Scheduled jobs
 
-Free tier constraints: 5 Cron Triggers per account, **10 ms CPU** and **50 subrequests** per invocation (network wait does not count as CPU). Design consequence: one Cron Trigger every 5 minutes runs a **dispatcher** that executes small, cursor-based steps until a budget (≈ 40 subrequests, ≈ 7 ms CPU estimate) is spent; unfinished work resumes on the next tick. If measured CPU proves too tight, the fallback is Workers Paid ($5/month) with no code changes.
+Free tier constraints: 5 Cron Triggers per account, **10 ms CPU**, **50 external subrequests** and **50 D1 queries** per invocation (network wait does not count as CPU; a D1 `batch()` counts as one query). Design consequence: one Cron Trigger every 5 minutes runs a **dispatcher** (`services/scheduler/`) that executes small, cursor-based steps until a budget is spent; unfinished work resumes on the next tick. If measured CPU proves too tight, the fallback is Workers Paid ($5/month) with no code changes.
+
+- **Budget**: 40 `fetch` calls and 40 D1 queries per tick. Steps get repositories over a metered D1 binding, a metered `fetch` and the Worker's env without the D1 binding. API clients (TVmaze, Telegram) take that `fetch`. Steps never import `env` from `cloudflare:workers`, never use the global `fetch` (the clients default to it for HTTP routes) and never query `env.DB`. A call or query past the budget is refused before it is sent (`BudgetExhaustedError`), so a buggy step stops alone instead of failing the whole invocation. CPU cannot be measured from inside a Worker (the clock does not advance while it computes), so it is not budgeted. Steps keep their units of work small, and the CPU per tick is measured in staging.
+- **Deadline**: no unit of work starts later than 3 minutes after the tick took the lock, and each metered `fetch` is aborted after 25 s or at that deadline; an abort at the deadline counts as running out of budget, not as a failure. The wall clock does advance while a Worker waits on I/O, so a hung upstream cannot keep a tick running past its lease.
+- **Steps**: each step declares how often a pass is due (the minimum time between the starts of two passes) and the cost of one unit of work. It runs from its cursor while the budget covers a unit, calls `progress(cursor)` after each finished unit, and returns the next cursor, or null when the pass is complete. A unit must be safe to redo. A pass in progress, or a step whose last run failed, runs on every tick. A step is not started unless the budget covers one unit plus the query that records its outcome. Steps run in priority order, so a busy high-priority step can delay the ones after it.
+- **Outcomes**: a step that throws resumes from its last `progress` cursor, so only the failed unit is retried, and the next steps still run. A step that runs out of budget mid-unit (the refusal is recognized through wrapping errors such as Drizzle's and the TVmaze client's) is not a failure: it resumes from its last `progress` cursor on the next tick. That covers a metered request, or the read of its body, cut off at the deadline. A unit refused by the fetch or query limit before any `progress` call would be refused on every tick, so it counts as a failure; a step whose unit cost no tick can afford is rejected at startup.
+- **`job_state`** (one row per step): `cursor`; `pass_started_at` (the tick time of the first run of the pass in progress, null when none is); `last_success_at` (the start of the last completed pass). A pass can span several ticks, so a step that scans a time window uses `(last_success_at, pass_started_at]`, both given to the step: consecutive passes then cover time without gaps, as `detectAired` needs. `last_success_at` is null on a step's first pass: a window step must bound that first window itself (the `detectAired` step defines how), never scan all of history. `consecutive_failures` (reset by any run without an error); `last_error` (best-effort redaction: root cause first, without Drizzle's bound parameters, the Worker's secrets, bot and bearer tokens, URL query values or Healthchecks ping ids; at most 500 characters).
+- **Lock**: the `dispatcher` row's cursor holds a 4-minute lease, taken from the wall clock. A tick that cannot take it does nothing, so two ticks do not run steps at the same time (§7); this rests on the 3-minute deadline plus one fetch timeout fitting inside the lease, since a tick only notices a lost lease at its next save. Step outcomes are written only while the tick still holds its lease; a tick whose lease was taken over stops. A tick that dies leaves the lease to expire.
+- Each tick logs one JSON line (steps run, failed and skipped; `fetch` calls and queries used) for tuning the budget.
 
 Cron: `*/5 * * * *`. The dispatcher runs, in priority order:
 
 | Step | Frequency | What it does |
 |---|---|---|
 | 1. `deliverAlerts` | every tick | Send `pending` alerts with `deliver_after <= now` (Quiet Hours resolved at creation). Group by User into one message per Release Batch. Mark sent. |
-| 2. `detectAired` | every tick | For Episodes whose `aired_at` is in `(last_run, now]`: for each User tracking the Show as Watching and not having the Episode Watched → create `new_episode` alert (unique constraint absorbs re-runs). `deliver_after` = now or end of Quiet Hours. Specials excluded. |
+| 2. `detectAired` | every tick | For Episodes whose `aired_at` is in `(last_success_at, pass_started_at]` (see `job_state` above): for each User tracking the Show as Watching and not having the Episode Watched → create `new_episode` alert (unique constraint absorbs re-runs). `deliver_after` = now or end of Quiet Hours. Specials excluded. |
 | 3. `traktPush` | every tick | Process up to N outbox items with backoff (1 m, 5 m, 30 m, 2 h, 12 h). |
 | 4. `traktPull` | every 15 min per User | `GET /sync/last_activities`; if `episodes.watched_at` changed → `GET /sync/history/episodes?start_at=cursor` (paginated across ticks) → apply LWW. |
 | 5. `catalogRefresh` | hourly + on demand | `GET /updates/shows?since=day` once; for each tracked Show whose TVmaze `updated` > ours, `GET /shows/:id` plus `GET /shows/:id/episodes?specials=1` (two subrequests per Show, since `embed=episodes` leaves Specials out; cursor across ticks). Recompute `aired_at`; record changes in `episode_air_history`; if an already-alerted Episode moved later → `postponement` alert. Shows that are tracked but not yet refreshed in 24 h are refreshed regardless. |
@@ -225,7 +232,7 @@ After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a ste
 | Trakt | OAuth app (client id/secret) | Rate limits on authed GET/POST; access tokens expire, refresh proactively. Watched endpoints are moving to pagination: client must follow pagination headers. |
 | Telegram Bot API | bot token | ~30 msgs/s global, 1 msg/s per chat; ample for one User. |
 | Healthchecks.io | ping URL | Free tier: 20 checks. |
-| Cloudflare free | — | 100k requests/day, 10 ms CPU/invocation, 50 subrequests/invocation, 5 Cron Triggers, D1 5 GB with daily row read/write quotas. |
+| Cloudflare free | — | 100k requests/day, 10 ms CPU/invocation, 50 external subrequests and 50 D1 queries per invocation (a `batch()` is one query), 5 Cron Triggers, D1 5 GB with daily row read/write quotas. |
 
 ## 12. Testing strategy
 
@@ -238,7 +245,7 @@ After each tick: update `job_state`; on success ping `HEALTHCHECK_URL`; on a ste
 
 | Risk | Mitigation |
 |---|---|
-| 10 ms CPU limit exceeded by large payloads | Budgeted steps; measure in staging; fallback Workers Paid ($5/mo). |
+| 10 ms CPU limit exceeded by large payloads | Small units of work per step (CPU cannot be budgeted from inside a Worker, §8); measure in staging; fallback Workers Paid ($5/mo). |
 | TVmaze lacks a Show / wrong air time | `CatalogProvider` interface; TMDB provider later; manual override of air time per Show (phase 3). |
 | Trakt API/terms change for free apps | Sync is isolated behind `TraktClient`; app keeps working standalone. |
 | iOS Web Push only when installed; no action buttons | Telegram stays the primary channel. |

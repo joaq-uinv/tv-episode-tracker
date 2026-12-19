@@ -32,9 +32,16 @@ export class TelegramError extends Error {
   }
 }
 
-export function telegramClient(token: string): TelegramClient {
+/**
+ * `fetcher` defaults to the global `fetch`; scheduled steps pass their
+ * metered one so each call counts against the tick's budget.
+ */
+export function telegramClient(
+  token: string,
+  fetcher: typeof fetch = (...args) => fetch(...args),
+): TelegramClient {
   async function call(method: string, body: Record<string, unknown>): Promise<unknown> {
-    const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    const res = await fetcher(`https://api.telegram.org/bot${token}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

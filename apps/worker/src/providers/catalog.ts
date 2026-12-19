@@ -53,8 +53,9 @@ export class CatalogUnavailableError extends Error {
   constructor(
     message: string,
     readonly retryAfterSeconds = 30,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = 'CatalogUnavailableError';
   }
 }

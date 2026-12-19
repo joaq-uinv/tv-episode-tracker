@@ -280,10 +280,17 @@ export const telegramUpdates = sqliteTable(
   (t) => [index('telegram_updates_processed_idx').on(t.processedAt)],
 );
 
+/**
+ * The dispatcher's rows (architecture §8): one per step, plus the lock row
+ * (`dispatcher`, whose cursor holds the lease).
+ */
 export const jobState = sqliteTable('job_state', {
   job: text('job').primaryKey(),
   cursor: text('cursor'),
+  /** Start (tick time) of the last completed pass. */
   lastSuccessAt: integer('last_success_at'),
+  /** Start (tick time) of the pass in progress; null when none is. */
+  passStartedAt: integer('pass_started_at'),
   consecutiveFailures: integer('consecutive_failures').notNull().default(0),
   lastError: text('last_error'),
   lastSelfAlertAt: integer('last_self_alert_at'),

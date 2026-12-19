@@ -76,7 +76,7 @@
       "type": "backend",
       "label": "Worker: scheduled",
       "sublabel": "Cron */5 dispatcher",
-      "tag": "10 ms CPU budget",
+      "tag": "budgeted ticks",
       "explanation": "One Cron Trigger every 5 minutes runs bounded, cursor-based steps: deliver alerts, detect aired episodes, push the Trakt outbox, pull Trakt activity, refresh the catalog, daily reconcile, weekly digest and housekeeping. Unfinished work resumes on the next tick.",
       "pos": [
         520,

@@ -108,7 +108,7 @@ The Owner follows many TV shows and uses Trakt, but Trakt's new-episode notifica
 - **NFR-2 Alert latency**: an Alert is sent within 15 minutes of the Episode Airing (outside Quiet Hours).
 - **NFR-3 Isolation**: automated tests prove that User A cannot read or modify User B's data through any HTTP endpoint or bot command.
 - **NFR-4 Idempotency**: every write path tolerates retries (see architecture §7).
-- **NFR-5 Platform limits**: each scheduled invocation stays within free-tier limits (10 ms CPU, 50 subrequests) by processing bounded batches and resuming from a cursor.
+- **NFR-5 Platform limits**: each scheduled invocation stays within free-tier limits (10 ms CPU, 50 external subrequests, 50 D1 queries) by processing bounded batches and resuming from a cursor: subrequests and queries are counted against a per-tick budget, and CPU is kept low by small units of work, measured in staging.
 - **NFR-6 Secrets**: never in the repository; stored as Cloudflare secrets.
 - **NFR-7 Accessibility**: WCAG 2.2 AA contrast in light and dark themes; all actions reachable by keyboard and VoiceOver.
 - **NFR-8 Performance**: PWA shell loads < 2 s on 4G; Backlog interaction feels instant (optimistic updates).
