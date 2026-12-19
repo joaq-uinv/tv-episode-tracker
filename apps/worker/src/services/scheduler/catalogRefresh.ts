@@ -1,8 +1,12 @@
-import { CatalogDataError } from '../../providers/catalog';
+import {
+  CatalogDataError,
+  CatalogRateLimitError,
+  CatalogUnavailableError,
+} from '../../providers/catalog';
 import { tvmazeProvider } from '../../providers/tvmaze';
 import { catalogRepository } from '../../repositories/catalog';
 import { catalogRefreshRepository } from '../../repositories/catalogRefresh';
-import type { Step } from './dispatcher';
+import { budgetCut, type Step } from './dispatcher';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -39,17 +43,29 @@ export const catalogRefresh: Step = {
     let updated: Map<number, number> | undefined;
     let after = cursor === null ? 0 : Number(cursor);
     let refreshed = 0;
+    // Shows left for the next pass after a TVmaze error, and the last error.
+    let deferred = 0;
+    let inARow = 0;
+    let lastError: unknown;
+
+    // Ends the run; if a Show was deferred, as a failure (so it counts
+    // towards the self-alert), resuming after the last Show handled.
+    const finish = (next: string | null) => {
+      if (deferred > 0) {
+        throw new Error(`${deferred} Show(s) deferred after TVmaze errors`, { cause: lastError });
+      }
+      return { cursor: next };
+    };
+
     for (;;) {
       // The next page and one Show, plus the prelude if not fetched yet.
       const next = {
         fetches: SHOW_COST.fetches + (updated ? 0 : 1),
         queries: SHOW_COST.queries + 1,
       };
-      if (!ctx.budget.has(next)) {
-        return { cursor: String(after) };
-      }
+      if (!ctx.budget.has(next)) return finish(String(after));
       const page = await candidates.candidates(after, PAGE);
-      if (page.length === 0) return { cursor: null };
+      if (page.length === 0) return finish(null);
       // Fetched once a tick, and only when there is a Show to check.
       updated ??= await catalog.updatedShows('day');
       for (const show of page) {
@@ -61,33 +77,53 @@ export const catalogRefresh: Step = {
           (changedAt !== undefined && changedAt > (show.catalogUpdatedAt ?? show.refreshedAt));
         if (due) {
           if (refreshed >= MAX_SHOWS_PER_TICK || !ctx.budget.has(SHOW_COST)) {
-            return { cursor: String(after) };
+            return finish(String(after));
           }
-          let fetched: Awaited<ReturnType<typeof catalog.show>>;
+          refreshed++;
+          let fetched: Awaited<ReturnType<typeof catalog.show>> | 'deferred';
           try {
             fetched = await catalog.show(show.tvmazeId);
+            inARow = 0;
           } catch (error) {
-            // Unusable for this Show alone: skip it rather than stall the
-            // pass on it. An outage, rate limit or budget cut still fails
-            // the run, which resumes at this Show.
-            if (!(error instanceof CatalogDataError)) throw error;
-            console.warn(
-              JSON.stringify({
-                catalogRefresh: 'show skipped',
-                showId: show.id,
-                error: error.message,
-              }),
-            );
-            fetched = undefined;
+            fetched = handle(error, show.id);
           }
-          if (fetched) await repo.saveShow(show.id, fetched.show, fetched.episodes, ctx.now);
-          // Gone from TVmaze or unusable: keep our copy, retry it in 24 h.
-          else await repo.markRefreshed(show.id, ctx.now);
-          refreshed++;
+          if (fetched === 'deferred') {
+            deferred++;
+          } else if (fetched) {
+            await repo.saveShow(show.id, fetched.show, fetched.episodes, ctx.now);
+          } else if (show.refreshedAt !== null) {
+            // Gone from TVmaze, or unusable for this Show: keep our copy and
+            // look again in 24 h. A Show never loaded stays unloaded, so
+            // tracking still loads it on demand.
+            await repo.markRefreshed(show.id, ctx.now, changedAt);
+          }
         }
         after = show.id;
         ctx.progress(String(after));
       }
+    }
+
+    /**
+     * What a failed Show fetch means for the run. A budget cut or a rate
+     * limit stops it here, resuming at this Show. A problem with this Show
+     * alone skips it until 24 h later. Any other TVmaze error defers this
+     * Show to the next pass and lets the others go on, unless the previous
+     * Show failed the same way: then TVmaze is down, and the run stops here.
+     */
+    function handle(error: unknown, showId: number): undefined | 'deferred' {
+      if (budgetCut(error, ctx.budget) || error instanceof CatalogRateLimitError) throw error;
+      if (error instanceof CatalogDataError) {
+        console.warn(
+          JSON.stringify({ catalogRefresh: 'show skipped', showId, error: error.message }),
+        );
+        return undefined;
+      }
+      if (!(error instanceof CatalogUnavailableError) || ++inARow >= 2) throw error;
+      lastError = error;
+      console.warn(
+        JSON.stringify({ catalogRefresh: 'show deferred', showId, error: error.message }),
+      );
+      return 'deferred';
     }
   },
 };

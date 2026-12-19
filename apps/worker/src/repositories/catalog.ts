@@ -56,9 +56,23 @@ export function catalogRepository(db: Db) {
         .orderBy(asc(episodes.season), asc(episodes.number), asc(episodes.id));
     },
 
-    /** Records a refresh attempt that found nothing to store. */
-    async markRefreshed(showId: number, now: number): Promise<void> {
-      await db.update(shows).set({ refreshedAt: now }).where(eq(shows.id, showId));
+    /**
+     * Records a refresh attempt that found nothing to store, and that the
+     * Catalog change seen at `catalogChangedAt` (if any) was looked at, so
+     * neither rule makes the Show due again before 24 h.
+     */
+    async markRefreshed(showId: number, now: number, catalogChangedAt?: number): Promise<void> {
+      await db
+        .update(shows)
+        .set({
+          refreshedAt: now,
+          ...(catalogChangedAt === undefined
+            ? {}
+            : {
+                catalogUpdatedAt: sql`max(coalesce(${shows.catalogUpdatedAt}, 0), ${catalogChangedAt})`,
+              }),
+        })
+        .where(eq(shows.id, showId));
     },
 
     /**

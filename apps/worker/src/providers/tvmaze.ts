@@ -1,5 +1,6 @@
 import {
   CatalogDataError,
+  CatalogRateLimitError,
   CatalogUnavailableError,
   type CatalogEpisode,
   type CatalogProvider,
@@ -16,6 +17,8 @@ import {
 const BASE = 'https://api.tvmaze.com';
 export const MAX_SEARCH_RESULTS = 20;
 const USER_AGENT = 'tv-episode-tracker (personal, non-commercial)';
+/** Client errors that are not about one request: auth, access, timeouts. */
+const OUTAGE_4XX = new Set([401, 403, 407, 408, 425]);
 
 type Json = Record<string, unknown>;
 
@@ -109,14 +112,15 @@ export function tvmazeProvider(
     }
     if (res.status === 404) return undefined;
     if (res.status === 429) {
-      throw new CatalogUnavailableError(
-        'TVmaze rate limit',
-        Number(res.headers.get('Retry-After')) || 10,
-      );
+      throw new CatalogRateLimitError(Number(res.headers.get('Retry-After')) || 10);
     }
     if (!res.ok) {
-      // A 5xx is an outage; another 4xx is about this request alone.
-      const Err = res.status >= 500 ? CatalogUnavailableError : CatalogDataError;
+      // A 5xx, an auth or access refusal (a block of our IP) or a timeout is
+      // about TVmaze or us; another 4xx is about this request alone.
+      const Err =
+        res.status < 500 && !OUTAGE_4XX.has(res.status)
+          ? CatalogDataError
+          : CatalogUnavailableError;
       throw new Err(`TVmaze answered ${res.status}`);
     }
     try {
@@ -140,10 +144,21 @@ export function tvmazeProvider(
     },
 
     async show(tvmazeId) {
-      const [show, eps] = await Promise.all([
+      const settled = await Promise.allSettled([
         get(`/shows/${tvmazeId}`),
         get(`/shows/${tvmazeId}/episodes?specials=1`),
       ]);
+      // If both failed, an outage wins over a problem with this Show alone.
+      const failures: unknown[] = settled.flatMap((r) =>
+        r.status === 'rejected' ? [r.reason as unknown] : [],
+      );
+      const worst = failures.find((e) => !(e instanceof CatalogDataError)) ?? failures[0];
+      if (worst !== undefined) {
+        throw worst instanceof Error
+          ? worst
+          : new CatalogUnavailableError('TVmaze call failed', 30, { cause: worst });
+      }
+      const [show, eps] = settled.map((r) => (r as PromiseFulfilledResult<unknown>).value);
       if (!isObj(show)) return undefined;
       const parsed = fullShow(show);
       if (!parsed) throw new CatalogDataError('TVmaze show payload without id or name');

@@ -301,25 +301,57 @@ describe('catalogRefresh, after review run 1', () => {
     expect(await db.select().from(episodes).where(eq(episodes.showId, id))).toHaveLength(1);
   });
 
-  it('fails on a TVmaze outage mid-pass and resumes at the Show it could not refresh', async () => {
+  it('defers a Show TVmaze fails for, goes on with the others, and counts a failure', async () => {
     const a = await seedShow({ loadedAt: T0 - DAY });
     const b = await seedShow({ loadedAt: T0 - DAY });
+    const c = await seedShow({ loadedAt: T0 - DAY });
     fake.failing.add(b.tvmazeId);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const r = await tick(T0);
     expect(r).toMatchObject({ ran: [], failed: ['catalogRefresh'] });
+    expect(String(warn.mock.calls[0]?.[0])).toContain('show deferred');
     const [state] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
-    expect(state).toMatchObject({ cursor: String(a.id), consecutiveFailures: 1 });
+    expect(state).toMatchObject({ cursor: String(c.id), consecutiveFailures: 1 });
+    expect(state?.lastError).toContain('1 Show(s) deferred after TVmaze errors');
     expect(await refreshedAt(a.id)).toBe(T0);
+    expect(await refreshedAt(b.id)).toBe(T0 - DAY); // not marked: the next pass retries it
+    expect(await refreshedAt(c.id)).toBe(T0);
 
+    // The pass ends on the next tick; the next pass, an hour later, retries b.
     fake.failing.clear();
+    expect((await tick(T0 + 5 * 60_000)).ran).toEqual(['catalogRefresh']);
     fake.calls.length = 0;
-    await tick(T0 + 5 * 60_000);
-    expect(fake.calls).toEqual([
-      '/updates/shows?since=day',
-      `/shows/${b.tvmazeId}`,
-      `/shows/${b.tvmazeId}/episodes?specials=1`,
-    ]);
-    expect(await refreshedAt(b.id)).toBe(T0 + 5 * 60_000);
+    await tick(T0 + HOUR);
+    expect(fake.calls).toContain(`/shows/${b.tvmazeId}`);
+    expect(await refreshedAt(b.id)).toBe(T0 + HOUR);
+  });
+
+  it('stops at the first of two Shows in a row that TVmaze fails for: an outage', async () => {
+    const a = await seedShow({ loadedAt: T0 - DAY });
+    const b = await seedShow({ loadedAt: T0 - DAY });
+    const c = await seedShow({ loadedAt: T0 - DAY });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fake.failing.add(a.tvmazeId).add(b.tvmazeId);
+    const r = await tick(T0);
+    expect(r).toMatchObject({ failed: ['catalogRefresh'] });
+    const [state] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
+    // a was deferred and passed; the run stopped at b.
+    expect(state).toMatchObject({ cursor: String(a.id) });
+    expect(await refreshedAt(c.id)).toBe(T0 - DAY);
+  });
+
+  it('stops at once on a rate limit, resuming at that Show', async () => {
+    const a = await seedShow({ loadedAt: T0 - DAY });
+    await seedShow({ loadedAt: T0 - DAY });
+    fake.status = 429;
+    const r = await tick(T0);
+    expect(r).toMatchObject({ failed: ['catalogRefresh'] });
+    // Only the updates list was asked for: it was refused first.
+    expect(fake.calls).toEqual(['/updates/shows?since=day']);
+    const [state] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
+    expect(state).toMatchObject({ cursor: null });
+    expect(state?.lastError).toContain('rate limit');
+    expect(await refreshedAt(a.id)).toBe(T0 - DAY);
   });
 
   it('skips a Show TVmaze answers unusably for, and goes on with the next one', async () => {
@@ -338,5 +370,97 @@ describe('catalogRefresh, after review run 1', () => {
     expect(fake.calls).toEqual(['/updates/shows?since=day']);
     await tick(T0 + DAY);
     expect(fake.calls).toContain(`/shows/${poison.tvmazeId}`);
+  });
+});
+
+describe('catalogRefresh, after review run 2', () => {
+  it('does not refetch a skipped Show every hour while TVmaze lists it as updated', async () => {
+    const poison = await seedShow({ loadedAt: T0 - DAY });
+    fake.shows.get(poison.tvmazeId)!.episodes = { not: 'a list' } as unknown as unknown[];
+    fake.updates = { [poison.tvmazeId]: Math.floor((T0 - HOUR) / 1000) };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await tick(T0);
+    expect(await refreshedAt(poison.id)).toBe(T0);
+    fake.calls.length = 0;
+    await tick(T0 + HOUR);
+    expect(fake.calls).toEqual(['/updates/shows?since=day']);
+  });
+
+  it('leaves a never-loaded Show unloaded when TVmaze answers unusably', async () => {
+    const tvmazeId = (tvmazeBase += 10);
+    fake.shows.set(tvmazeId, {
+      show: tvShow(tvmazeId, 'Rota'),
+      episodes: { no: 1 } as unknown as unknown[],
+    });
+    const ids = await catalogRepository(db).saveSummaries([
+      { tvmazeId, name: 'Rota', premiered: null, network: null, posterUrl: null },
+    ]);
+    const id = ids.get(tvmazeId)!;
+    await db.insert(trackedShows).values({ userId, showId: id, status: 'watching' });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await tick(T0);
+    expect(await refreshedAt(id)).toBeNull();
+  });
+});
+
+describe('TVmaze errors, as the refresh sees them', () => {
+  // The provider alone: no database, any TVmaze id.
+  const answer = async (status: number) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      return Promise.resolve(
+        url.includes('/shows/') ? new Response('{}', { status }) : Response.json({}),
+      );
+    });
+    return tvmazeProvider()
+      .show(123)
+      .then(
+        () => 'ok',
+        (e: unknown) => (e as Error).name,
+      );
+  };
+
+  it('treats a 400, 410 or 422 as about the Show, and 401, 403, 408 or a 5xx as an outage', async () => {
+    expect(await answer(400)).toBe('CatalogDataError');
+    expect(await answer(410)).toBe('CatalogDataError');
+    expect(await answer(422)).toBe('CatalogDataError');
+    expect(await answer(401)).toBe('CatalogUnavailableError');
+    expect(await answer(403)).toBe('CatalogUnavailableError');
+    expect(await answer(408)).toBe('CatalogUnavailableError');
+    expect(await answer(500)).toBe('CatalogUnavailableError');
+    expect(await answer(429)).toBe('CatalogRateLimitError');
+  });
+
+  it('reports the outage when one call fails for the Show and the other for TVmaze', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      // The Show (asked first) fails as a problem with the Show; the episode
+      // list, later, as an outage.
+      return !url.endsWith('/episodes?specials=1')
+        ? Promise.resolve(new Response('{}', { status: 400 }))
+        : new Promise((resolve) =>
+            setTimeout(() => resolve(new Response('{}', { status: 503 })), 10),
+          );
+    });
+    const name = await tvmazeProvider()
+      .show(123)
+      .then(
+        () => 'ok',
+        (e: unknown) => (e as Error).name,
+      );
+    expect(name).toBe('CatalogUnavailableError');
+  });
+});
+
+describe('catalogRefresh rate limit on a Show', () => {
+  it('stops at once, before the next Show, resuming at the limited one', async () => {
+    const a = await seedShow({ loadedAt: T0 - DAY });
+    const b = await seedShow({ loadedAt: T0 - DAY });
+    fake.limited.add(a.tvmazeId);
+    const r = await tick(T0);
+    expect(r).toMatchObject({ failed: ['catalogRefresh'] });
+    expect(await refreshedAt(b.id)).toBe(T0 - DAY);
+    const [state] = await db.select().from(jobState).where(eq(jobState.job, 'catalogRefresh'));
+    expect(state).toMatchObject({ cursor: null });
   });
 });
