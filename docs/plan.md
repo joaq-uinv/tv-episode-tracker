@@ -58,7 +58,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [ ] `catalogRefresh` (updates endpoint + per-show refresh, `episode_air_history`).
 - [ ] `detectAired` → alerts with Quiet Hours; `deliverAlerts` (Release Batch grouping, at-least-once); the alert buttons "mark up to here" (`t`) and "list the Batch" (`l`) (spec FR-51, architecture §9).
 - [ ] Postponement Notices; Weekly Digest.
-- [ ] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
+- [x] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
 - [ ] Healthchecks.io ping + self-alert after 3 failures; system status in Ajustes.
 - [ ] Measure CPU/subrequests per tick in staging; tune budgets.
 

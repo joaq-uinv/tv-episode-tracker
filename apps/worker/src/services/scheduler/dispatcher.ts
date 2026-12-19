@@ -48,9 +48,9 @@ export interface StepContext {
    */
   lastSuccessAt: number | null;
   /**
-   * Records the cursor after each finished unit. If the step then throws or
-   * runs out of budget, the next tick resumes from here instead of redoing
-   * the whole run.
+   * Records the cursor after each finished unit; it must differ from the
+   * cursor the run started from. If the step then throws or runs out of
+   * budget, the next tick resumes from here instead of redoing the whole run.
    */
   progress: (cursor: string) => void;
 }
@@ -68,9 +68,10 @@ export interface Step {
    */
   everyMs: number;
   /**
-   * The cost of the smallest unit of work; the step is not started without
-   * it. A unit refused by the budget before any `progress` call counts as a
-   * failure, so declare the most a unit can cost.
+   * The most one unit of work can cost, including any once-per-pass prelude
+   * (e.g. a list fetched before the first unit). The step is not started
+   * unless the budget left covers it; a unit that then exceeds it before any
+   * `progress` call counts as a failure.
    */
   unitCost: Cost;
   /**
@@ -115,11 +116,19 @@ export interface TickResult {
  */
 export const DEFAULT_LIMITS: Required<Cost> = { fetches: 40, queries: 40 };
 
-/** Dispatcher queries outside any step: lock, load, the step's save, release. */
+/**
+ * Dispatcher queries outside any step's work, as the first step of a tick
+ * sees them: lock, load, the step's save, release. Later steps get less.
+ */
 const BOOKKEEPING_QUERIES = 4;
 
 /** No unit of work starts later than this after the tick took the lock. */
 export const TICK_DEADLINE_MS = 3 * 60_000;
+/**
+ * A step that started with at least this much time left and was cut by the
+ * deadline before any progress has a unit too slow for any tick: a failure.
+ */
+export const SLOW_UNIT_MS = TICK_DEADLINE_MS / 2;
 /**
  * Longer than the deadline plus one fetch timeout: a live tick always
  * finishes inside its lease. A tick that dies keeps the lock this long.
@@ -194,6 +203,7 @@ export async function runTick(
         }
 
         let checkpoint = cursor;
+        const startedWithMs = budget.remainingMs();
         const ctx: StepContext = {
           repos,
           db,
@@ -227,10 +237,14 @@ export async function runTick(
             lastError: null,
             lastSuccessAt: complete ? passStartedAt : null,
           };
-        } else if (cut && (cut === 'time' || checkpoint !== cursor)) {
-          // Ran out of budget mid-unit: not a failure, resume next tick. A unit
-          // refused by a limit before any progress would be refused on every
-          // tick, so that one is recorded as a failure below.
+        } else if (
+          cut &&
+          (checkpoint !== cursor || (cut === 'time' && startedWithMs < SLOW_UNIT_MS))
+        ) {
+          // Ran out of budget mid-unit: not a failure, resume next tick. A cut
+          // before any progress is a failure (below) unless it was the
+          // deadline on a step that started late: the unit exceeded what the
+          // tick had left for it, so it may never fit.
           bucket = result.ran;
           record = {
             cursor: checkpoint,
@@ -248,7 +262,7 @@ export async function runTick(
             consecutiveFailures: failures + 1,
             lastError: cut
               ? describeError(
-                  new Error('a unit of work costs more than the budget left for it', {
+                  new Error('a unit of work exceeded the budget the tick had left for it', {
                     cause: outcome.error,
                   }),
                   secrets,
@@ -285,7 +299,10 @@ function budgetCut(error: unknown, budget: Budget): BudgetExhaustedError['resour
   let e: unknown = error;
   for (let depth = 0; typeof e === 'object' && e !== null && depth < 10; depth++) {
     if (e instanceof BudgetExhaustedError) return e.resource;
-    if ((e as { name?: unknown }).name === 'TimeoutError' && budget.remainingMs() <= 0) {
+    // After the deadline any abort is the tick's own: workerd may report a
+    // cancelled body read as either name.
+    const name = (e as { name?: unknown }).name;
+    if ((name === 'TimeoutError' || name === 'AbortError') && budget.remainingMs() <= 0) {
       return 'time';
     }
     e = (e as { cause?: unknown }).cause;

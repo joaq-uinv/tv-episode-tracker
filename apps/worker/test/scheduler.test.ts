@@ -1,6 +1,6 @@
 import { eq, inArray, sql } from 'drizzle-orm';
 import { env } from 'cloudflare:workers';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db/client';
 import { jobState } from '../src/db/schema';
 import { telegramClient } from '../src/providers/telegram';
@@ -627,7 +627,7 @@ describe('dispatcher, after review run 3', () => {
     expect(r).toMatchObject({ ran: [], failed: [name] });
     const row = (await states([name]))[name];
     expect(row).toMatchObject({ cursor: null, consecutiveFailures: 1, passStartedAt: t0 });
-    expect(row?.lastError).toContain('costs more than the budget left');
+    expect(row?.lastError).toContain('exceeded the budget the tick had left');
   });
 
   it('refuses a step whose unit of work no tick can afford', async () => {
@@ -662,6 +662,7 @@ describe('dispatcher, after review run 3', () => {
       everyMs: 0,
       unitCost: { fetches: 1 },
       async run(ctx) {
+        ctx.progress('1'); // a unit already done: the cut is not a slow unit
         await tvmazeProvider(ctx.fetch).search('uno');
         return { cursor: null };
       },
@@ -693,3 +694,114 @@ describe('dispatcher, after review run 3', () => {
     expect((await states([name]))[name]?.lastSuccessAt).toBe(t0 + 60 * MIN);
   });
 });
+
+describe('dispatcher, after review run 4', () => {
+  const t0 = Date.UTC(2026, 11, 20, 12);
+
+  /** A step that ends its run with `error` before any progress. */
+  const cutShort = (name: string, error: () => Error): Step => ({
+    name,
+    everyMs: 0,
+    unitCost: {},
+    run: () => Promise.reject(error()),
+  });
+
+  it('records a deadline cut before any progress as a failure only for a step that started early', async () => {
+    let clockNow = t0;
+    const early = unique('slow-unit');
+    const r1 = await tick([cutShort(early, () => new BudgetExhaustedError('time'))], t0, {
+      clock: () => clockNow,
+    });
+    expect(r1).toMatchObject({ ran: [], failed: [early] });
+
+    // A step before it used two of the three minutes: 60 s left is less than SLOW_UNIT_MS.
+    const late = unique('late-start');
+    const eater: Step = {
+      name: unique('eater'),
+      everyMs: 0,
+      unitCost: {},
+      run: () => {
+        clockNow = t0 + 2 * MIN;
+        return Promise.resolve({ cursor: null });
+      },
+    };
+    clockNow = t0;
+    const r2 = await tick([eater, cutShort(late, () => new BudgetExhaustedError('time'))], t0, {
+      clock: () => clockNow,
+    });
+    expect(r2).toMatchObject({ ran: [eater.name, late], failed: [] });
+    expect((await states([late]))[late]).toMatchObject({ consecutiveFailures: 0 });
+  });
+
+  it('counts a timeout with time left as a failure, and an abort after the deadline as out of budget', async () => {
+    // After a finished unit, so only the timeout's own classification decides.
+    const hung = unique('hung');
+    const step1: Step = {
+      name: hung,
+      everyMs: 0,
+      unitCost: {},
+      run: ({ progress }) => {
+        progress('1');
+        return Promise.reject(new DOMException('slow upstream', 'TimeoutError'));
+      },
+    };
+    const r1 = await tick([step1], t0);
+    expect(r1).toMatchObject({ ran: [], failed: [hung] });
+
+    let clockNow = t0;
+    const aborted = unique('aborted-body');
+    const step: Step = {
+      name: aborted,
+      everyMs: 0,
+      unitCost: {},
+      run: ({ progress }) => {
+        progress('1');
+        clockNow = t0 + TICK_DEADLINE_MS;
+        return Promise.reject(new DOMException('body read cancelled', 'AbortError'));
+      },
+    };
+    const r2 = await tick([step], t0, { clock: () => clockNow });
+    expect(r2).toMatchObject({ ran: [aborted], failed: [] });
+  });
+});
+
+describe('scheduled handler, failing tick', () => {
+  it('logs the error redacted and rethrows one without the original', async () => {
+    const secret = 'webhook-secret-0123456789';
+    const brokenDb = {
+      prepare() {
+        throw new Error(`D1 down while binding ${secret}`);
+      },
+    } as unknown as D1Database;
+    const logged: unknown[][] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args);
+    });
+    try {
+      const controller: ScheduledController = {
+        cron: '*/5 * * * *',
+        scheduledTime: t1,
+        noRetry() {},
+      };
+      const call = worker.scheduled(controller, {
+        ...env,
+        DB: brokenDb,
+        TELEGRAM_WEBHOOK_SECRET: secret,
+      });
+      const error = await call.then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe('dispatcher tick failed');
+      expect((error as Error).cause).toBeUndefined();
+      const text = JSON.stringify(logged);
+      expect(text).toContain('D1 down while binding <redacted>');
+      expect(text).not.toContain(secret);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+const t1 = Date.UTC(2026, 11, 20, 18);

@@ -270,7 +270,7 @@ export const rateLimits = sqliteTable('rate_limits', {
   count: integer('count').notNull(),
 });
 
-/** Telegram webhook dedupe by update_id (spec FR-53). Purged after 7 days (Phase 1e). */
+/** Telegram webhook dedupe by update_id (spec FR-53). Purged after 7 days (housekeeping step). */
 export const telegramUpdates = sqliteTable(
   'telegram_updates',
   {
