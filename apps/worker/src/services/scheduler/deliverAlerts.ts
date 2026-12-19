@@ -15,14 +15,7 @@ export const MAX_SENDS_PER_TICK = 20;
  * rest follow on the next ticks, 5 minutes apart.
  */
 export const MAX_SENDS_PER_CHAT = 5;
-/**
- * Tries after which an alert Telegram keeps answering with a 400 not about
- * the chat (our own malformed request, a wording we do not know) is given up
- * as `failed`: about four hours of backoff, logged each time. A 401 or 404
- * (a bad token) is never given up: it fails every tick until fixed.
- */
-export const MAX_BROKEN_ATTEMPTS = 6;
-/** Consecutive failed sends (not refusals) that mean Telegram is down. */
+/** Consecutive sends to retry that mean Telegram, or our messages, are broken. */
 const MAX_RETRIES_IN_A_ROW = 2;
 /** A failed send is retried after 5 minutes, doubling up to an hour; never dropped (FR-33). */
 const RETRY_BASE_MS = 5 * 60_000;
@@ -50,15 +43,16 @@ const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEN
  *   alert is `failed`, for good (a User who blocked the bot misses what
  *   Aired meanwhile), and the run goes on.
  * - A rate limit (429): the run stops cleanly; the rest wait for the next tick.
- * - Any other refusal (401 for a bad token, 404, our own 400), or a message
- *   that cannot be built: the alert is retried after a backoff, behind the
- *   others, and the run fails there; one bad alert cannot hold back the
- *   rest, and the failures count towards the self-alert. An alert answered
- *   with such a 400 six times (about four hours) is given up as `failed`; a
- *   bad token (401, 404) is never given up.
- * - A 5xx or a network error: the alert is retried after a backoff (Quiet
- *   Hours applied again) and the run goes on; two in a row mean Telegram is
- *   down, and the run fails there.
+ * - A refusal that would repeat for every alert (401 for a bad token, 404,
+ *   any other 4xx but 400): the alert is retried after a backoff, behind the
+ *   others, and the run fails there, every tick until it is fixed; nothing
+ *   is lost, and the failures count towards the self-alert.
+ * - Anything else (a 5xx, a network error, a 400 not about the chat, a
+ *   message that cannot be built): the alert is retried after a backoff
+ *   (Quiet Hours applied again), never given up, and the run goes on; two
+ *   such sends in a row mean Telegram, or our messages, are broken, and the
+ *   run fails there. One alert that keeps failing alone shows only in the
+ *   logs; one that fails for everyone fails every tick.
  * - A budget cut stops the run at once.
  * The cursor is the tick time and the last alert id handled: an alert
  * retried later may be handled again in a later tick, and progress must move
@@ -136,13 +130,7 @@ export const deliverAlerts: Step = {
             console.warn(JSON.stringify({ deliverAlerts: 'rate limited', alertId: alert.id }));
             return { cursor: last };
           }
-          if (outcome === 'transient' && ++retriesInARow >= MAX_RETRIES_IN_A_ROW) throw error;
-          if (badRequest(error) && alert.attempts + 1 >= MAX_BROKEN_ATTEMPTS) {
-            console.warn(JSON.stringify({ deliverAlerts: 'given up', alertId: alert.id, why }));
-            await queue.finish(alert.id, 'failed', ctx.now, null);
-            handled(alert.id);
-            throw error;
-          }
+          if (outcome === 'retry' && ++retriesInARow >= MAX_RETRIES_IN_A_ROW) throw error;
           console.warn(JSON.stringify({ deliverAlerts: 'retry later', alertId: alert.id, why }));
           const retryAt = ctx.now + Math.min(RETRY_BASE_MS * 2 ** alert.attempts, RETRY_MAX_MS);
           await queue.retryLater(alert.id, deliverAfter(retryAt, alert));
@@ -159,23 +147,21 @@ export const deliverAlerts: Step = {
   },
 };
 
-/** A 400 from Telegram: about this request, so it may never be accepted. */
-const badRequest = (error: unknown) => error instanceof TelegramError && error.status === 400;
-
 /** Telegram's descriptions for a chat that will refuse every message. */
 const CHAT_GONE =
   /chat not found|user is deactivated|bot was blocked|bot was kicked|peer_id_invalid/i;
 
 /**
  * What a failed send means: `refused` for this chat only, `rate_limited`,
- * `broken` (a refusal that would repeat for every alert: a bad token, our
- * own malformed request), or `transient` (a 5xx, a network error, a timeout).
+ * `broken` (a refusal that would repeat for every alert: a bad token), or
+ * `retry` (a 5xx, a network error, a timeout, a 400 about this message, an
+ * error building it).
  */
-function classify(error: unknown): 'refused' | 'rate_limited' | 'broken' | 'transient' {
-  if (!(error instanceof TelegramError)) return 'transient';
+function classify(error: unknown): 'refused' | 'rate_limited' | 'broken' | 'retry' {
+  if (!(error instanceof TelegramError)) return 'retry';
   if (error.status === 429) return 'rate_limited';
   if (error.status === 403 || (error.status === 400 && CHAT_GONE.test(error.description))) {
     return 'refused';
   }
-  return error.status >= 400 && error.status < 500 ? 'broken' : 'transient';
+  return error.status > 400 && error.status < 500 ? 'broken' : 'retry';
 }

@@ -20,7 +20,6 @@ import { verifyCallback } from '../src/security/telegram';
 import { catalogRefresh } from '../src/services/scheduler/catalogRefresh';
 import {
   deliverAlerts,
-  MAX_BROKEN_ATTEMPTS,
   MAX_SENDS_PER_CHAT,
   MAX_SENDS_PER_TICK,
 } from '../src/services/scheduler/deliverAlerts';
@@ -644,7 +643,7 @@ describe('deliverAlerts', () => {
   it.each([
     [401, 'Unauthorized'],
     [404, 'Not Found'],
-    [400, 'Bad Request: message text is empty'],
+    [409, 'Conflict'],
   ])(
     'fails the run on a %i, losing nothing and holding back no other alert',
     async (status, description) => {
@@ -678,30 +677,43 @@ describe('deliverAlerts', () => {
     },
   );
 
-  it(`gives up an alert answered with a 400 ${MAX_BROKEN_ATTEMPTS} times, but never on a bad token`, async () => {
+  it('retries a 400 not about the chat without stopping the run or ever giving it up', async () => {
+    const tg = fakeTelegram();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const u = await user();
+    const v = await user();
+    const s = await show();
+    await track(u.id, s);
+    await track(v.id, s);
+    const poison = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 1 })]);
+    const other = await pendingAlert(v.id, [await episode(s, T - HOUR, { number: 2 })]);
+    await db.update(alerts).set({ attempts: 20 }).where(eq(alerts.id, poison));
+    tg.failures.push({ status: 400, description: 'Bad Request: something new' });
+    // The other User's alert, behind it, still goes out in the same tick.
+    expect(await deliver(T)).toMatchObject({ ran: ['deliverAlerts'], failed: [] });
+    expect((await alertRow(other)).status).toBe('sent');
+    expect(await alertRow(poison)).toMatchObject({
+      status: 'pending',
+      attempts: 21,
+      deliverAfter: T + HOUR,
+    });
+  });
+
+  it('fails the run at a second 400 in a row: our messages may be broken', async () => {
     const tg = fakeTelegram();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const u = await user();
     const s = await show();
     await track(u.id, s);
-    const poison = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 1 })]);
-    const token = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 2 })]);
-    await db
-      .update(alerts)
-      .set({ attempts: MAX_BROKEN_ATTEMPTS - 1 })
-      .where(inArray(alerts.id, [poison, token]));
-    tg.failures.push({ status: 400, description: 'Bad Request: something new' });
+    const a = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 1 })]);
+    const b = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 2 })]);
+    tg.failures.push(
+      { status: 400, description: 'Bad Request: message text is empty' },
+      { status: 400, description: 'Bad Request: message text is empty' },
+    );
     expect(await deliver(T)).toMatchObject({ failed: ['deliverAlerts'] });
-    expect(await alertRow(poison)).toMatchObject({
-      status: 'failed',
-      attempts: MAX_BROKEN_ATTEMPTS,
-    });
-    tg.failures.push({ status: 401, description: 'Unauthorized' });
-    expect(await deliver(T + 5 * MIN)).toMatchObject({ failed: ['deliverAlerts'] });
-    expect(await alertRow(token)).toMatchObject({
-      status: 'pending',
-      attempts: MAX_BROKEN_ATTEMPTS,
-    });
+    expect((await alertRow(a)).status).toBe('pending');
+    expect((await alertRow(b)).status).toBe('pending');
   });
 
   it('retries a failed send no earlier than the end of the User’s Quiet Hours', async () => {
