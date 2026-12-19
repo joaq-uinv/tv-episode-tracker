@@ -35,6 +35,11 @@ app.onError((error, c) => {
   return c.json({ error: 'internal' }, 500);
 });
 
+/** The Worker's env without the D1 binding, for scheduled steps. */
+function withoutDb(env: Env): Omit<Env, 'DB'> {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => key !== 'DB'));
+}
+
 export default {
   fetch: app.fetch,
   // The dispatcher (architecture §8), on the every-5-minutes Cron Trigger.
@@ -43,7 +48,7 @@ export default {
       now: controller.scheduledTime,
       limits: DEFAULT_LIMITS,
       lockKey: 'dispatcher',
-      secrets: Object.values(env).filter((v): v is string => typeof v === 'string'),
+      env: withoutDb(env),
     });
     // One line per tick, for tuning the budget from the Workers logs.
     console.log(JSON.stringify({ tick: controller.scheduledTime, ...result }));

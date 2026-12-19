@@ -1,0 +1,1 @@
+ALTER TABLE `job_state` ADD `pass_started_at` integer;

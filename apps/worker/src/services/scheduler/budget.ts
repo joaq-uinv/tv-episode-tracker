@@ -22,11 +22,12 @@ export interface Cost {
 }
 
 export type Resource = keyof Cost;
+type Limit = Resource | 'time';
 const RESOURCES: Resource[] = ['fetches', 'queries'];
 
 export class BudgetExhaustedError extends Error {
-  constructor(resource: Resource) {
-    super(`tick budget exhausted: no ${resource} left`);
+  constructor(resource: Limit, options?: ErrorOptions) {
+    super(`tick budget exhausted: no ${resource} left`, options);
     this.name = 'BudgetExhaustedError';
   }
 }
@@ -104,11 +105,22 @@ export function meteredFetch(
   // async: a refused call rejects like a failed one, instead of throwing.
   return async (input, init) => {
     budget.spend('fetches');
+    const byDeadline = budget.remainingMs() < FETCH_TIMEOUT_MS;
     const timeout = AbortSignal.timeout(
       Math.max(1, Math.min(FETCH_TIMEOUT_MS, budget.remainingMs())),
     );
-    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-    return base(input, { ...init, signal });
+    const own = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const signal = own ? AbortSignal.any([own, timeout]) : timeout;
+    try {
+      return await base(input, { ...init, signal });
+    } catch (error) {
+      // Cut off by the tick's deadline, not by a slow upstream: out of
+      // budget, so the step resumes next tick without counting a failure.
+      if (byDeadline && timeout.aborted && !own?.aborted) {
+        throw new BudgetExhaustedError('time', { cause: error });
+      }
+      throw error;
+    }
   };
 }
 

@@ -1,9 +1,10 @@
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { createDb } from '../src/db/client';
 import { jobState } from '../src/db/schema';
 import { telegramClient } from '../src/providers/telegram';
+import { tvmazeProvider } from '../src/providers/tvmaze';
 import {
   Budget,
   BudgetExhaustedError,
@@ -145,7 +146,8 @@ describe('dispatcher', () => {
 
     await tick(steps, t0 + 5 * MIN, { limits, lockKey });
     s = await states([a, b]);
-    expect(s[a]).toMatchObject({ cursor: null, lastSuccessAt: t0 + 5 * MIN });
+    // A pass is dated by its start: a's pass began at t0, b's at t0 + 5 min.
+    expect(s[a]).toMatchObject({ cursor: null, passStartedAt: null, lastSuccessAt: t0 });
     expect(s[b]).toMatchObject({ cursor: null, lastSuccessAt: t0 + 5 * MIN });
   });
 
@@ -186,7 +188,8 @@ describe('dispatcher', () => {
     expect(s[bad]).toMatchObject({
       consecutiveFailures: 0,
       lastError: null,
-      lastSuccessAt: t0 + 20 * MIN,
+      lastSuccessAt: t0, // the pass that finally completed started at t0
+      passStartedAt: null,
     });
   });
 
@@ -374,6 +377,7 @@ describe('dispatcher, after review', () => {
     };
     const r = await tick([stolen, walker(b, 1, { log })], t0, { lockKey });
     expect(r.lostLock).toBe(true);
+    expect(r.ran).toEqual([]); // its outcome was not recorded
     expect(log).toEqual([]);
     expect(await states([a, b])).toEqual({});
     expect((await lockRow(lockKey))?.cursor).toBe('999'); // the other tick's lease is untouched
@@ -444,5 +448,127 @@ describe('dispatcher, after review', () => {
       ),
     ).toBe('Error: GET https://hc-ping.com/<redacted> failed: <redacted>');
     expect(describeError(new Error('x', { cause: null }))).toBe('Error: x');
+  });
+});
+
+describe('dispatcher, after review run 2', () => {
+  const t0 = Date.UTC(2026, 11, 19, 12);
+
+  it('dates a pass by its start, so time windows of consecutive passes leave no gap', async () => {
+    const name = unique('window');
+    const windows: [number | null, number][] = [];
+    // Two units per pass, one unit per tick: every pass spans two ticks.
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: { queries: 1 },
+      async run({ db: stepDb, lastSuccessAt, passStartedAt }, cursor) {
+        windows.push([lastSuccessAt, passStartedAt]);
+        await stepDb.select().from(jobState).limit(1);
+        return { cursor: cursor === null ? '1' : null };
+      },
+    };
+    for (let i = 0; i < 4; i++) await tick([step], t0 + i * 5 * MIN);
+    expect(windows).toEqual([
+      [null, t0],
+      [null, t0],
+      [t0, t0 + 10 * MIN],
+      [t0, t0 + 10 * MIN],
+    ]);
+  });
+
+  it('keeps the last completed pass when a later pass fails', async () => {
+    const name = unique('later-fail');
+    let fail = false;
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: {},
+      run: () => (fail ? Promise.reject(new Error('down')) : Promise.resolve({ cursor: null })),
+    };
+    await tick([step], t0);
+    fail = true;
+    await tick([step], t0 + 5 * MIN);
+    expect((await states([name]))[name]).toMatchObject({
+      lastSuccessAt: t0,
+      consecutiveFailures: 1,
+      passStartedAt: t0 + 5 * MIN,
+    });
+  });
+
+  it('treats a budget refusal wrapped by the TVmaze client as progress, not a failure', async () => {
+    const name = unique('catalog');
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: { fetches: 1 },
+      async run(ctx) {
+        const catalog = tvmazeProvider(ctx.fetch);
+        await catalog.search('uno');
+        ctx.progress('1');
+        await catalog.search('dos'); // refused: the tick allows one fetch
+        return { cursor: null };
+      },
+    };
+    const fake: typeof fetch = () => Promise.resolve(Response.json([]));
+    const r = await tick([step], t0, { fetch: fake, limits: { fetches: 1, queries: 40 } });
+    expect(r).toMatchObject({ ran: [name], failed: [] });
+    expect((await states([name]))[name]).toMatchObject({ cursor: '1', consecutiveFailures: 0 });
+  });
+
+  it('aborts a fetch at the deadline as out of budget, and a caller abort as an error', async () => {
+    // Never answers; rejects with the signal's reason once it is aborted.
+    const hang: typeof fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) reject(signal.reason as Error);
+        signal?.addEventListener('abort', () => reject(signal.reason as Error));
+      });
+    const late = new Budget({ fetches: 2, queries: 0 }, { deadline: Date.now() + 30 });
+    await expect(meteredFetch(late, hang)('https://example.com')).rejects.toThrow(
+      BudgetExhaustedError,
+    );
+
+    const own = new AbortController();
+    own.abort(new Error('caller gave up'));
+    const early = new Budget({ fetches: 2, queries: 0 });
+    const call = meteredFetch(early, hang)('https://example.com', { signal: own.signal });
+    await expect(call).rejects.toThrow('caller gave up');
+  });
+
+  it('keeps the parameters of a real failed query out of last_error', async () => {
+    const name = unique('bad-insert');
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: { queries: 1 },
+      async run({ db: stepDb }) {
+        await stepDb.run(
+          sql`insert into job_state (job, consecutive_failures) values (${'s3cret-param-value'}, null)`,
+        );
+        return { cursor: null };
+      },
+    };
+    await tick([step], t0);
+    const error = (await states([name]))[name]?.lastError ?? '';
+    expect(error).toContain('NOT NULL');
+    expect(error).not.toContain('s3cret-param-value');
+  });
+
+  it('gives steps the env without the D1 binding, and redacts its values from errors', async () => {
+    const name = unique('env');
+    let seen: unknown;
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: {},
+      run(ctx) {
+        seen = ctx.env;
+        throw new Error(`webhook secret is ${ctx.env.TELEGRAM_WEBHOOK_SECRET}`);
+      },
+    };
+    await tick([step], t0, { env: { TELEGRAM_WEBHOOK_SECRET: 'abcdefgh-0123-secret' } });
+    expect(seen).toEqual({ TELEGRAM_WEBHOOK_SECRET: 'abcdefgh-0123-secret' });
+    expect((await states([name]))[name]?.lastError).toBe('Error: webhook secret is <redacted>');
   });
 });

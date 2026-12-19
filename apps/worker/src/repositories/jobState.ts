@@ -44,17 +44,21 @@ export function jobStateRepository(db: Db) {
       job: string,
       s: {
         cursor: string | null;
+        passStartedAt: number | null;
         consecutiveFailures: number;
         lastError: string | null;
         lastSuccessAt: number | null;
       },
     ): Promise<boolean> {
       const res = await db.run(sql`
-        insert into job_state (job, cursor, consecutive_failures, last_error, last_success_at)
-        select ${job}, ${s.cursor}, ${s.consecutiveFailures}, ${s.lastError}, ${s.lastSuccessAt}
+        insert into job_state
+          (job, cursor, pass_started_at, consecutive_failures, last_error, last_success_at)
+        select ${job}, ${s.cursor}, ${s.passStartedAt}, ${s.consecutiveFailures}, ${s.lastError},
+          ${s.lastSuccessAt}
         where exists (select 1 from job_state where job = ${lockKey} and cursor = ${lease})
         on conflict (job) do update set
           cursor = excluded.cursor,
+          pass_started_at = excluded.pass_started_at,
           consecutive_failures = excluded.consecutive_failures,
           last_error = excluded.last_error,
           last_success_at = coalesce(excluded.last_success_at, job_state.last_success_at)`);

@@ -101,7 +101,10 @@ export function tvmazeProvider(
     try {
       res = await fetcher(`${BASE}${path}`, { headers: { 'User-Agent': USER_AGENT } });
     } catch (error) {
-      throw new CatalogUnavailableError(`TVmaze unreachable: ${String(error)}`);
+      // The cause keeps a scheduler budget refusal recognizable (architecture §8).
+      throw new CatalogUnavailableError(`TVmaze unreachable: ${String(error)}`, 30, {
+        cause: error,
+      });
     }
     if (res.status === 404) return undefined;
     if (res.status === 429) {

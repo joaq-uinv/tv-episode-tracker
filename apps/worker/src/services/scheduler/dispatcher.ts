@@ -1,4 +1,5 @@
 import { createDb, type Db } from '../../db/client';
+import type { Env } from '../../env';
 import { createRepositories, type Repositories } from '../../repositories';
 import { jobStateRepository } from '../../repositories/jobState';
 import { Budget, BudgetExhaustedError, meteredD1, meteredFetch, type Cost } from './budget';
@@ -28,9 +29,23 @@ export interface StepContext {
    */
   fetch: typeof fetch;
   budget: Budget;
-  /** The tick's scheduled time: use it, not `Date.now()`, for domain logic. */
+  /**
+   * The Worker's secrets and variables, without the D1 binding. Steps never
+   * import `env` from `cloudflare:workers`: that would bypass the meter.
+   */
+  env: StepEnv;
+  /** The tick's scheduled time. */
   now: number;
-  /** When this step last completed a pass (null: never). */
+  /**
+   * When this pass started (the tick time of its first run). A pass can span
+   * several ticks: time windows use this, not `now`, as their upper bound.
+   */
+  passStartedAt: number;
+  /**
+   * When the last completed pass started (null: never). A step that scans a
+   * time window uses `(lastSuccessAt, passStartedAt]`: consecutive passes
+   * then cover time without gaps, however many ticks each one takes.
+   */
   lastSuccessAt: number | null;
   /**
    * Records the cursor after each finished unit. If the step then throws or
@@ -40,13 +55,15 @@ export interface StepContext {
   progress: (cursor: string) => void;
 }
 
+export type StepEnv = Omit<Env, 'DB'>;
+
 export interface Step {
   /** Row key in `job_state`; unique, and never the dispatcher's lock key. */
   name: string;
   /**
-   * How long after the tick that completed the previous pass a new pass is
-   * due; 0 = every tick. A step with a cursor (an unfinished pass) runs on
-   * every tick regardless, and a failing step is retried on every tick.
+   * Minimum time between the starts of two passes; 0 = every tick. A pass in
+   * progress runs on every tick regardless, and a failing step is retried on
+   * every tick.
    */
   everyMs: number;
   /** The cost of the smallest unit of work; the step is not started without it. */
@@ -55,7 +72,8 @@ export interface Step {
    * Does units of work while `budget.has(unitCost)`, starting at `cursor`
    * (null: a new pass), calling `progress` after each one. Returns the
    * cursor to resume from, or null when the pass is complete. A unit must be
-   * safe to redo: after a crash it runs again.
+   * safe to redo: after a crash it runs again. Returning null without doing
+   * the work completes the pass all the same.
    */
   run(ctx: StepContext, cursor: string | null): Promise<{ cursor: string | null }>;
 }
@@ -69,8 +87,8 @@ export interface TickOptions {
   /** Wall clock for the lock lease and the deadline (default `Date.now`). */
   clock?: () => number;
   fetch?: typeof fetch;
-  /** Values to redact from stored errors (the Worker's secrets). */
-  secrets?: string[];
+  /** Handed to steps; its string values are redacted from stored errors. */
+  env?: StepEnv;
 }
 
 export interface TickResult {
@@ -103,6 +121,8 @@ export const LOCK_LEASE_MS = 4 * 60_000;
 const ONE_QUERY: Cost = { queries: 1 };
 const MAX_ERROR_LENGTH = 500;
 
+type StepRecord = Parameters<ReturnType<typeof jobStateRepository>['saveStep']>[3];
+
 class LockLostError extends Error {
   constructor() {
     super('dispatcher lease expired during the tick');
@@ -131,7 +151,8 @@ export async function runTick(
     skipped: [],
     used: budget.used,
   };
-  const secrets = opts.secrets ?? [];
+  const stepEnv: StepEnv = opts.env ?? {};
+  const secrets = Object.values(stepEnv).filter((v): v is string => typeof v === 'string');
 
   const lease = String(startedAt + LOCK_LEASE_MS);
   if (!(await jobs.acquireLock(opts.lockKey, lease, startedAt))) {
@@ -150,8 +171,10 @@ export async function runTick(
         const cursor = row?.cursor ?? null;
         const lastSuccessAt = row?.lastSuccessAt ?? null;
         const failures = row?.consecutiveFailures ?? 0;
+        const inProgress = row?.passStartedAt ?? null;
+        const passStartedAt = inProgress ?? opts.now;
         const due =
-          cursor !== null ||
+          inProgress !== null ||
           failures > 0 ||
           lastSuccessAt === null ||
           opts.now - lastSuccessAt >= step.everyMs;
@@ -169,7 +192,9 @@ export async function runTick(
           d1: metered,
           fetch: fetcher,
           budget,
+          env: stepEnv,
           now: opts.now,
+          passStartedAt,
           lastSuccessAt,
           progress: (c) => void (checkpoint = c),
         };
@@ -181,35 +206,42 @@ export async function runTick(
           }
         });
 
-        let saved: boolean;
+        let bucket: string[];
+        let record: StepRecord;
         if (outcome.ok) {
-          result.ran.push(step.name);
-          saved = await jobs.saveStep(opts.lockKey, lease, step.name, {
+          bucket = result.ran;
+          const complete = outcome.cursor === null;
+          record = {
             cursor: outcome.cursor,
+            passStartedAt: complete ? null : passStartedAt,
             consecutiveFailures: 0,
             lastError: null,
-            lastSuccessAt: outcome.cursor === null ? opts.now : null,
-          });
+            lastSuccessAt: complete ? passStartedAt : null,
+          };
         } else if (causedBy(outcome.error, BudgetExhaustedError)) {
           // Ran out of budget mid-unit: not a failure, resume next tick.
-          result.ran.push(step.name);
-          saved = await jobs.saveStep(opts.lockKey, lease, step.name, {
+          bucket = result.ran;
+          record = {
             cursor: checkpoint,
+            passStartedAt,
             consecutiveFailures: failures,
             lastError: row?.lastError ?? null,
             lastSuccessAt: null,
-          });
+          };
         } else {
-          result.failed.push(step.name);
           // Resume from the last finished unit: the failed one is retried.
-          saved = await jobs.saveStep(opts.lockKey, lease, step.name, {
+          bucket = result.failed;
+          record = {
             cursor: checkpoint,
+            passStartedAt,
             consecutiveFailures: failures + 1,
             lastError: describeError(outcome.error, secrets),
             lastSuccessAt: null,
-          });
+          };
         }
+        const saved = await jobs.saveStep(opts.lockKey, lease, step.name, record);
         if (!saved) throw new LockLostError();
+        bucket.push(step.name);
       }
     });
   } catch (error) {
