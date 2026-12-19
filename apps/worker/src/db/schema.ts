@@ -191,6 +191,8 @@ export const episodes = sqliteTable(
     airedAt: integer('aired_at'),
     runtime: integer('runtime'),
     isSpecial: integer('is_special', { mode: 'boolean' }).notNull().default(false),
+    /** When this Episode was first stored (null: stored before this column existed). */
+    listedAt: integer('listed_at'),
   },
   (t) => [
     index('episodes_show_idx').on(t.showId, t.season, t.number),
@@ -280,6 +282,67 @@ export const appliedOps = sqliteTable(
   (t) => [
     primaryKey({ columns: [t.userId, t.opId] }),
     index('applied_ops_applied_idx').on(t.appliedAt),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Alerts (user-owned; architecture §4, §7, §8).
+// ---------------------------------------------------------------------------
+
+export const ALERT_KINDS = ['new_episode', 'postponement', 'digest', 'system'] as const;
+export const ALERT_STATUSES = ['pending', 'sent', 'failed'] as const;
+
+/**
+ * One message to a User: a New Episode Alert covers one Release Batch.
+ * Created `pending` with `deliver_after` (Quiet Hours resolved), then sent
+ * and marked `sent` with the Telegram message id (at-least-once, §7).
+ */
+export const alerts = sqliteTable(
+  'alerts',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: ALERT_KINDS }).notNull(),
+    channel: text('channel').notNull().default('telegram'),
+    deliverAfter: integer('deliver_after').notNull(),
+    status: text('status', { enum: ALERT_STATUSES }).notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    createdAt: integer('created_at').notNull().default(now),
+    sentAt: integer('sent_at'),
+    externalMessageId: integer('external_message_id'),
+  },
+  (t) => [
+    index('alerts_due_idx').on(t.status, t.deliverAfter),
+    index('alerts_user_idx').on(t.userId),
+    check('alerts_kind_check', oneOf(t.kind, ALERT_KINDS)),
+    check('alerts_status_check', oneOf(t.status, ALERT_STATUSES)),
+  ],
+);
+
+/** The Episodes an Alert covers; a New Episode Alert names each Episode once per User. */
+export const alertEpisodes = sqliteTable(
+  'alert_episodes',
+  {
+    alertId: integer('alert_id')
+      .notNull()
+      .references(() => alerts.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    episodeId: integer('episode_id')
+      .notNull()
+      .references(() => episodes.id),
+    kind: text('kind', { enum: ALERT_KINDS }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.alertId, t.episodeId] }),
+    uniqueIndex('alert_episodes_new_episode_unique')
+      .on(t.userId, t.episodeId, t.kind)
+      .where(sql`kind = 'new_episode'`),
+    index('alert_episodes_episode_idx').on(t.episodeId),
+    check('alert_episodes_kind_check', oneOf(t.kind, ALERT_KINDS)),
   ],
 );
 

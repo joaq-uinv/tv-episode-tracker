@@ -8,6 +8,7 @@ import {
   generateLinkCode,
   hashLinkCode,
   LINK_CODE_TTL_MS,
+  telegramConfigured as configured,
   webhookSecretValid,
 } from '../security/telegram';
 import { hit } from '../security/rateLimit';
@@ -15,12 +16,6 @@ import { createApp, readJson, requireUser } from './app';
 
 /** Telegram: the webhook (public, secret-guarded) and linking from Ajustes (spec FR-42). */
 export const telegram = createApp();
-
-/** setWebhook accepts 1–256 characters of A-Z, a-z, 0-9, _ and -; we ask for at least 32. */
-const MIN_SECRET_LENGTH = 32;
-const configured = (env: { TELEGRAM_BOT_TOKEN?: string; TELEGRAM_WEBHOOK_SECRET?: string }) =>
-  Boolean(env.TELEGRAM_BOT_TOKEN) &&
-  (env.TELEGRAM_WEBHOOK_SECRET?.length ?? 0) >= MIN_SECRET_LENGTH;
 
 const chat = z.object({ id: z.number().int().safe(), type: z.string() });
 const updateSchema = z.object({

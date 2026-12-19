@@ -1,0 +1,932 @@
+import { asc, eq, inArray } from 'drizzle-orm';
+import { env } from 'cloudflare:workers';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDb } from '../src/db/client';
+import {
+  alertEpisodes,
+  alerts,
+  episodeAirHistory,
+  episodes,
+  jobState,
+  shows,
+  telegramLinks,
+  trackedShows,
+  users,
+  watchStates,
+} from '../src/db/schema';
+import { alertQueueRepository } from '../src/repositories/alertQueue';
+import { catalogRepository } from '../src/repositories/catalog';
+import { verifyCallback } from '../src/security/telegram';
+import { catalogRefresh } from '../src/services/scheduler/catalogRefresh';
+import {
+  deliverAlerts,
+  MAX_SENDS_PER_CHAT,
+  MAX_SENDS_PER_TICK,
+} from '../src/services/scheduler/deliverAlerts';
+import { detectAired, FIRST_WINDOW_MS } from '../src/services/scheduler/detectAired';
+import { runTick, type Step, type TickOptions } from '../src/services/scheduler/dispatcher';
+import { housekeeping } from '../src/services/scheduler/housekeeping';
+import { STEPS } from '../src/services/scheduler/steps';
+import { fakeTelegram } from './telegram';
+
+const db = createDb(env.DB);
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const SECRET = env.TELEGRAM_WEBHOOK_SECRET!;
+
+// Each test lives in its own stretch of time, far from the others' Episodes:
+// the database is shared by the tests of a file.
+let base = Date.UTC(2028, 0, 1, 15); // 12:00 in Buenos Aires: outside default Quiet Hours
+let T = 0;
+let tvmazeId = 7_000_000;
+let chatSeq = 9_000_000_000;
+
+function tick(now: number, steps: Step[] = [detectAired], opts: Partial<TickOptions> = {}) {
+  return runTick(env.DB, steps, {
+    now,
+    clock: () => now,
+    limits: { fetches: 40, queries: 40 },
+    lockKey: `lock-${crypto.randomUUID()}`,
+    env,
+    ...opts,
+  });
+}
+
+/** A User with a Linked Chat (unless told), Quiet Hours 00:00–08:00 in Buenos Aires. */
+async function user(opts: { linked?: boolean; quiet?: [string, string] } = {}) {
+  const id = `user-${crypto.randomUUID()}`;
+  const [quietStart, quietEnd] = opts.quiet ?? ['00:00', '08:00'];
+  await db.insert(users).values({ id, displayName: 'U', quietStart, quietEnd });
+  const chatId = ++chatSeq;
+  if (opts.linked !== false) await db.insert(telegramLinks).values({ userId: id, chatId });
+  return { id, chatId };
+}
+
+async function show(name = 'El Faro') {
+  const [row] = await db
+    .insert(shows)
+    .values({ tvmazeId: (tvmazeId += 100), name, refreshedAt: 1 })
+    .returning({ id: shows.id });
+  return row!.id;
+}
+
+async function episode(
+  showId: number,
+  airedAt: number | null,
+  opts: { season?: number; number?: number; special?: boolean; name?: string } = {},
+) {
+  const [row] = await db
+    .insert(episodes)
+    .values({
+      showId,
+      tvmazeId: ++tvmazeId,
+      season: opts.season ?? 1,
+      number: opts.number ?? tvmazeId % 1000,
+      name: opts.name ?? null,
+      airPrecision: airedAt === null ? 'none' : 'exact',
+      airedAt,
+      isSpecial: opts.special ?? false,
+    })
+    .returning({ id: episodes.id });
+  return row!.id;
+}
+
+const track = (userId: string, showId: number, status = 'watching' as const) =>
+  db.insert(trackedShows).values({ userId, showId, status });
+
+/** A user's alerts with their Episode ids, oldest first. */
+async function alertsOf(userId: string) {
+  const rows = await db
+    .select()
+    .from(alerts)
+    .where(eq(alerts.userId, userId))
+    .orderBy(asc(alerts.id));
+  const eps = rows.length
+    ? await db
+        .select()
+        .from(alertEpisodes)
+        .where(
+          inArray(
+            alertEpisodes.alertId,
+            rows.map((r) => r.id),
+          ),
+        )
+    : [];
+  return rows.map((r) => ({
+    ...r,
+    episodeIds: eps
+      .filter((e) => e.alertId === r.id)
+      .map((e) => e.episodeId)
+      .sort((a, b) => a - b),
+  }));
+}
+
+/** Runs detectAired once with a previous pass at `last`, so its window is (last, now]. */
+async function detectWindow(last: number, now: number) {
+  await db
+    .insert(jobState)
+    .values({ job: 'detectAired', lastSuccessAt: last })
+    .onConflictDoUpdate({ target: jobState.job, set: { lastSuccessAt: last, cursor: null } });
+  return tick(now);
+}
+
+beforeEach(async () => {
+  base += 30 * DAY;
+  T = base;
+  await db.delete(jobState).where(inArray(jobState.job, ['detectAired', 'deliverAlerts']));
+  // Alerts of earlier tests would be due: start from none.
+  await db.delete(alertEpisodes);
+  await db.delete(alerts);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('alert steps', () => {
+  it('run first, deliverAlerts then detectAired, as architecture §8 orders them', () => {
+    expect(STEPS).toEqual([deliverAlerts, detectAired, catalogRefresh, housekeeping]);
+  });
+});
+
+describe('detectAired', () => {
+  it('creates one alert per User for an Episode that Aired in the window, due now', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const ep = await episode(s, T - 2 * MIN);
+    expect(await detectWindow(T - 5 * MIN, T)).toMatchObject({ ran: ['detectAired'] });
+    const [a, ...rest] = await alertsOf(u.id);
+    expect(rest).toHaveLength(0);
+    expect(a).toMatchObject({
+      kind: 'new_episode',
+      status: 'pending',
+      deliverAfter: T,
+      episodeIds: [ep],
+    });
+  });
+
+  it('groups a Release Batch into one alert, and Episodes at other instants apart', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const batch = [
+      await episode(s, T - MIN, { number: 1 }),
+      await episode(s, T - MIN, { number: 2 }),
+      await episode(s, T - MIN, { number: 3 }),
+    ];
+    const later = await episode(s, T - 30_000, { number: 4 });
+    await detectWindow(T - 5 * MIN, T);
+    const got = await alertsOf(u.id);
+    expect(got.map((a) => a.episodeIds)).toEqual([batch, [later]]);
+  });
+
+  it('leaves out Specials, Watched Episodes, Shows not Watching and Users with no Linked Chat', async () => {
+    const u = await user();
+    const unlinked = await user({ linked: false });
+    const s = await show();
+    const paused = await show();
+    await track(u.id, s);
+    await track(unlinked.id, s);
+    await track(u.id, paused, 'paused' as 'watching');
+    await episode(s, T - MIN, { special: true });
+    const watched = await episode(s, T - MIN, { number: 5 });
+    await db.insert(watchStates).values({
+      userId: u.id,
+      episodeId: watched,
+      watched: true,
+      changedAt: T - 2 * MIN,
+      source: 'app',
+    });
+    await episode(paused, T - MIN);
+    await detectWindow(T - 5 * MIN, T);
+    expect(await alertsOf(u.id)).toHaveLength(0);
+    expect(await alertsOf(unlinked.id)).toHaveLength(0);
+  });
+
+  it('only looks at the window: not before it, not after its end', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    await episode(s, T - 5 * MIN); // the window's start is excluded
+    const atEnd = await episode(s, T); // its end is included
+    await episode(s, T + 1); // not Aired yet
+    await episode(s, null);
+    await detectWindow(T - 5 * MIN, T);
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[atEnd]]);
+  });
+
+  it('alerts each User once per Episode, however often the window is redone', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const ep = await episode(s, T - MIN);
+    await detectWindow(T - 5 * MIN, T);
+    await detectWindow(T - 5 * MIN, T);
+    await detectWindow(T - 10 * MIN, T + 5 * MIN);
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[ep]]);
+  });
+
+  it('covers only the Episodes of a Batch not alerted yet', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const first = await episode(s, T - MIN, { number: 1 });
+    await detectWindow(T - 5 * MIN, T);
+    const second = await episode(s, T - MIN, { number: 2 }); // added to the Batch later
+    await detectWindow(T - 5 * MIN, T);
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[first], [second]]);
+  });
+
+  it('alerts each User of a Show on their own terms', async () => {
+    const a = await user();
+    const b = await user();
+    const s = await show();
+    await track(a.id, s);
+    await track(b.id, s);
+    const ep1 = await episode(s, T - MIN, { number: 1 });
+    const ep2 = await episode(s, T - MIN, { number: 2 });
+    await db.insert(watchStates).values({
+      userId: b.id,
+      episodeId: ep1,
+      watched: true,
+      changedAt: T - 2 * MIN,
+      source: 'app',
+    });
+    await detectWindow(T - 5 * MIN, T);
+    expect((await alertsOf(a.id)).map((x) => x.episodeIds)).toEqual([[ep1, ep2]]);
+    expect((await alertsOf(b.id)).map((x) => x.episodeIds)).toEqual([[ep2]]);
+  });
+
+  it('holds an alert inside Quiet Hours until they end, in the User’s zone', async () => {
+    // 02:00 in Buenos Aires (UTC-3) on the test's day.
+    const day = new Date(T);
+    const at2am = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 5);
+    const at8am = at2am + 6 * HOUR;
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    await episode(s, at2am - MIN);
+    await detectWindow(at2am - 5 * MIN, at2am);
+    expect((await alertsOf(u.id))[0]?.deliverAfter).toBe(at8am);
+  });
+
+  it('looks back 15 minutes on its first pass, not at all of history', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    await episode(s, T - FIRST_WINDOW_MS); // just outside
+    const inside = await episode(s, T - FIRST_WINDOW_MS + 1);
+    await tick(T); // no job_state row: the first pass
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[inside]]);
+  });
+
+  it('leaves no gap between consecutive passes', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    await tick(T);
+    const e1 = await episode(s, T + 4 * MIN);
+    const e2 = await episode(s, T + 5 * MIN);
+    const e3 = await episode(s, T + 7 * MIN);
+    await tick(T + 5 * MIN);
+    await tick(T + 10 * MIN);
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[e1], [e2], [e3]]);
+  });
+
+  it('announces an Episode a Catalog refresh in the window moved into the past', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    // Dated (or moved) to before the window by a refresh during it: from no date…
+    const fromNone = await episode(s, T - HOUR, { number: 1 });
+    // …and from the future.
+    const fromFuture = await episode(s, T - HOUR, { number: 2 });
+    // Already in the past before: alerted (or not) by an earlier window.
+    const fromPast = await episode(s, T - HOUR, { number: 3 });
+    // Over a week older than the change: too late to announce.
+    const ancient = await episode(s, T - 8 * DAY, { number: 4 });
+    await db.insert(episodeAirHistory).values([
+      { episodeId: fromNone, previousAiredAt: null, newAiredAt: T - HOUR, detectedAt: T - MIN },
+      {
+        episodeId: fromFuture,
+        previousAiredAt: T + DAY,
+        newAiredAt: T - HOUR,
+        detectedAt: T - MIN,
+      },
+      {
+        episodeId: fromPast,
+        previousAiredAt: T - 2 * HOUR,
+        newAiredAt: T - HOUR,
+        detectedAt: T - MIN,
+      },
+      { episodeId: ancient, previousAiredAt: null, newAiredAt: T - 8 * DAY, detectedAt: T - MIN },
+    ]);
+    await detectWindow(T - 5 * MIN, T);
+    const got = (await alertsOf(u.id)).flatMap((a) => a.episodeIds);
+    expect(got.sort((a, b) => a - b)).toEqual([fromNone, fromFuture].sort((a, b) => a - b));
+  });
+
+  it('takes a change a Catalog refresh stamped with the closing tick time in the next window', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    // catalogRefresh runs after detectAired in a tick, stamping the tick time.
+    const ep = await episode(s, T - DAY);
+    await db
+      .insert(episodeAirHistory)
+      .values({ episodeId: ep, previousAiredAt: null, newAiredAt: T - DAY, detectedAt: T });
+    await detectWindow(T - 5 * MIN, T);
+    expect(await alertsOf(u.id)).toHaveLength(0);
+    await tick(T + 5 * MIN); // the next pass: (T, T + 5 min]
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[ep]]);
+    await tick(T + 10 * MIN);
+    expect(await alertsOf(u.id)).toHaveLength(1);
+  });
+
+  it('restarts the pass from a cursor it cannot read, creating nothing twice', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const ep = await episode(s, T - MIN);
+    await detectWindow(T - 5 * MIN, T);
+    await db
+      .update(jobState)
+      .set({ cursor: 'garbage', passStartedAt: T, lastSuccessAt: T - 5 * MIN })
+      .where(eq(jobState.job, 'detectAired'));
+    const ep2 = await episode(s, T - 30_000);
+    await tick(T + 5 * MIN);
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[ep], [ep2]]);
+  });
+
+  it('announces an Episode the Catalog first lists after it Aired', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const repo = catalogRepository(db);
+    const [row] = await db.select().from(shows).where(eq(shows.id, s));
+    const catalogShow = {
+      tvmazeId: row!.tvmazeId,
+      tvdbId: null,
+      imdbId: null,
+      name: 'El Faro',
+      status: 'Running',
+      networkCountry: null,
+      networkTimeZone: null,
+      posterUrl: null,
+      backgroundUrl: null,
+      updatedAt: null,
+    };
+    const ep = (n: number, airstamp: string) => ({
+      tvmazeId: row!.tvmazeId + 50 + n,
+      season: 1,
+      number: n,
+      name: null,
+      airdate: airstamp.slice(0, 10),
+      airtime: airstamp.slice(11, 16),
+      airstamp,
+      runtime: null,
+      isSpecial: false,
+    });
+    const old = new Date(T - 7 * DAY).toISOString();
+    const late = new Date(T - HOUR).toISOString();
+    await repo.saveShow(s, catalogShow, [ep(1, old)], T - DAY); // the first load
+    await repo.saveShow(s, catalogShow, [ep(1, old), ep(2, late)], T); // a refresh lists ep 2
+    await repo.saveShow(s, catalogShow, [ep(1, old), ep(2, late)], T); // and is redone
+    await tick(T, [detectAired]); // first pass: the change belongs to the next window
+    await tick(T + 5 * MIN, [detectAired]);
+    const [listed] = await db
+      .select({ id: episodes.id })
+      .from(episodes)
+      .where(eq(episodes.tvmazeId, row!.tvmazeId + 52));
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[listed!.id]]);
+    const history = await db
+      .select()
+      .from(episodeAirHistory)
+      .where(eq(episodeAirHistory.episodeId, listed!.id));
+    expect(history).toHaveLength(1);
+  });
+
+  it('announces an Episode listed after it Aired even if the Show had no Episodes yet', async () => {
+    const u = await user();
+    const s = await show(); // loaded before (refreshed_at set), with no Episodes
+    await track(u.id, s);
+    const [row] = await db.select().from(shows).where(eq(shows.id, s));
+    const airstamp = new Date(T - HOUR).toISOString();
+    await catalogRepository(db).saveShow(
+      s,
+      {
+        tvmazeId: row!.tvmazeId,
+        tvdbId: null,
+        imdbId: null,
+        name: 'El Faro',
+        status: 'Running',
+        networkCountry: null,
+        networkTimeZone: null,
+        posterUrl: null,
+        backgroundUrl: null,
+        updatedAt: null,
+      },
+      [
+        {
+          tvmazeId: row!.tvmazeId + 77,
+          season: 1,
+          number: 1,
+          name: null,
+          airdate: airstamp.slice(0, 10),
+          airtime: airstamp.slice(11, 16),
+          airstamp,
+          runtime: null,
+          isSpecial: false,
+        },
+      ],
+      T - MIN,
+    );
+    await detectWindow(T - 5 * MIN, T);
+    expect(await alertsOf(u.id)).toHaveLength(1);
+  });
+
+  it('pages through many Batches and resumes after the last one handled', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const ids: number[] = [];
+    for (let i = 0; i < 60; i++) ids.push(await episode(s, T - 60 * MIN + i * 1000));
+    await detectWindow(T - 61 * MIN, T);
+    const first = await alertsOf(u.id);
+    expect(first.length).toBe(60);
+    // Smaller budget: one page per tick, resumed from the cursor.
+    const v = await user();
+    await track(v.id, s);
+    await db
+      .update(jobState)
+      .set({ lastSuccessAt: T - 61 * MIN, cursor: null, passStartedAt: null })
+      .where(eq(jobState.job, 'detectAired'));
+    await tick(T + MIN, [detectAired], { limits: { fetches: 40, queries: 6 } });
+    const [state] = await db.select().from(jobState).where(eq(jobState.job, 'detectAired'));
+    expect(state?.cursor).not.toBeNull();
+    expect((await alertsOf(v.id)).length).toBe(50);
+    await tick(T + 6 * MIN, [detectAired], { limits: { fetches: 40, queries: 6 } });
+    expect((await alertsOf(v.id)).length).toBe(60);
+  });
+});
+
+describe('deliverAlerts', () => {
+  async function pendingAlert(userId: string, eps: number[], deliverAfter = T): Promise<number> {
+    const [row] = await db
+      .insert(alerts)
+      .values({ userId, kind: 'new_episode', deliverAfter })
+      .returning({ id: alerts.id });
+    await db.insert(alertEpisodes).values(
+      eps.map((episodeId) => ({
+        alertId: row!.id,
+        userId,
+        episodeId,
+        kind: 'new_episode' as const,
+      })),
+    );
+    return row!.id;
+  }
+  const deliver = (now: number, opts: Partial<TickOptions> = {}) =>
+    tick(now, [deliverAlerts], opts);
+  const alertRow = async (id: number) =>
+    (await db.select().from(alerts).where(eq(alerts.id, id)))[0]!;
+  const sends = (tg: ReturnType<typeof fakeTelegram>) =>
+    tg.calls.filter((c) => c.method === 'sendMessage');
+
+  it('sends a single-Episode alert with [✅ Visto] and marks it sent with the message id', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show('El Faro');
+    await track(u.id, s);
+    const ep = await episode(s, T - 10 * MIN, { season: 2, number: 5, name: 'Marea alta' });
+    const id = await pendingAlert(u.id, [ep]);
+    expect(await deliver(T)).toMatchObject({ ran: ['deliverAlerts'], failed: [] });
+    const [call] = sends(tg);
+    expect(call?.body.chat_id).toBe(u.chatId);
+    expect(call?.body.text).toBe('📺 El Faro\nS02E05 · "Marea alta"\nSalió hoy 11:50');
+    const button = (call?.body.reply_markup as { inline_keyboard: { callback_data: string }[][] })
+      .inline_keyboard[0]![0]!;
+    expect(await verifyCallback(SECRET, u.chatId, button.callback_data)).toEqual({
+      action: 'w',
+      id: ep,
+    });
+    expect(await alertRow(id)).toMatchObject({
+      status: 'sent',
+      sentAt: T,
+      attempts: 1,
+      externalMessageId: expect.any(Number) as number,
+    });
+  });
+
+  it('sends a Release Batch as one message with a button to its season page', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show('Ciudad Norte');
+    await track(u.id, s);
+    const eps = [];
+    for (let n = 1; n <= 12; n++) eps.push(await episode(s, T - HOUR, { season: 2, number: n }));
+    await pendingAlert(u.id, eps);
+    await deliver(T);
+    const [call] = sends(tg);
+    const text = String(call?.body.text);
+    expect(text.split('\n')[0]).toBe('📺 Ciudad Norte · 12 capítulos nuevos (T2)');
+    expect(text).toContain('S02E10');
+    expect(text).not.toContain('S02E11');
+    expect(text).toContain('+2 más');
+    const button = (call?.body.reply_markup as { inline_keyboard: { callback_data: string }[][] })
+      .inline_keyboard[0]![0]!;
+    expect(await verifyCallback(SECRET, u.chatId, button.callback_data)).toEqual({
+      action: 'v',
+      id: eps[0],
+    });
+  });
+
+  it('waits for an alert that is not due yet', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const id = await pendingAlert(u.id, [await episode(s, T - HOUR)], T + HOUR);
+    await deliver(T);
+    expect(sends(tg)).toHaveLength(0);
+    await deliver(T + HOUR);
+    expect(sends(tg)).toHaveLength(1);
+    expect((await alertRow(id)).status).toBe('sent');
+  });
+
+  it('leaves out Episodes Watched since, and sends nothing when none is left', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const e1 = await episode(s, T - HOUR, { number: 1 });
+    const e2 = await episode(s, T - HOUR, { number: 2 });
+    const both = await pendingAlert(u.id, [e1, e2]);
+    const e3 = await episode(s, T - HOUR, { number: 3 });
+    const none = await pendingAlert(u.id, [e3]);
+    await db.insert(watchStates).values(
+      [e1, e3].map((episodeId) => ({
+        userId: u.id,
+        episodeId,
+        watched: true,
+        changedAt: T - MIN,
+        source: 'app' as const,
+      })),
+    );
+    await deliver(T);
+    expect(sends(tg)).toHaveLength(1);
+    expect(String(sends(tg)[0]?.body.text)).toMatch(/^📺 El Faro\nS01E02\n/);
+    expect(await alertRow(both)).toMatchObject({ status: 'sent' });
+    expect(await alertRow(none)).toMatchObject({ status: 'sent', externalMessageId: null });
+  });
+
+  it('takes out an Episode moved back to the future, and alerts it again when it Airs', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const stays = await episode(s, T - HOUR, { number: 1 });
+    const moved = await episode(s, T - HOUR, { number: 2 });
+    const id = await pendingAlert(u.id, [stays, moved]);
+    // A refresh moved it a day later while the alert waited.
+    await db
+      .update(episodes)
+      .set({ airedAt: T + DAY })
+      .where(eq(episodes.id, moved));
+    await deliver(T);
+    expect(String(sends(tg)[0]?.body.text)).toMatch(/^📺 El Faro\nS01E01\n/);
+    expect((await alertRow(id)).status).toBe('sent');
+    // detectAired alerts it when it Airs.
+    await detectWindow(T + DAY - 5 * MIN, T + DAY);
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[stays], [moved]]);
+  });
+
+  it('marks failed an alert whose chat refuses the bot, and goes on', async () => {
+    const tg = fakeTelegram();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const blocked = await user();
+    const gone = await user();
+    const fine = await user();
+    const s = await show();
+    for (const x of [blocked, gone, fine]) await track(x.id, s);
+    const ep = await episode(s, T - HOUR);
+    const a = await pendingAlert(blocked.id, [ep]);
+    const b = await pendingAlert(gone.id, [ep]);
+    const c = await pendingAlert(fine.id, [ep]);
+    tg.failures.push(
+      { status: 403, description: 'Forbidden: bot was blocked by the user' },
+      { status: 400, description: 'Bad Request: chat not found' },
+    );
+    expect(await deliver(T)).toMatchObject({ ran: ['deliverAlerts'], failed: [] });
+    expect((await alertRow(a)).status).toBe('failed');
+    expect((await alertRow(b)).status).toBe('failed');
+    expect((await alertRow(c)).status).toBe('sent');
+  });
+
+  it('keeps the alerts of a User with no Linked Chat until they link one', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const id = await pendingAlert(u.id, [await episode(s, T - HOUR)]);
+    await db.delete(telegramLinks).where(eq(telegramLinks.userId, u.id));
+    await deliver(T);
+    expect(sends(tg)).toHaveLength(0);
+    expect((await alertRow(id)).status).toBe('pending');
+    await db.insert(telegramLinks).values({ userId: u.id, chatId: u.chatId });
+    await deliver(T + 5 * MIN);
+    expect((await alertRow(id)).status).toBe('sent');
+  });
+
+  it.each([
+    [401, 'Unauthorized'],
+    [404, 'Not Found'],
+    [409, 'Conflict'],
+  ])(
+    'fails the run on a %i, losing nothing and holding back no other alert',
+    async (status, description) => {
+      const tg = fakeTelegram();
+      const u = await user();
+      const v = await user();
+      const s = await show();
+      await track(u.id, s);
+      await track(v.id, s);
+      const ep = await episode(s, T - HOUR);
+      const a = await pendingAlert(u.id, [ep]);
+      const b = await pendingAlert(v.id, [ep]);
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      // a refused; then, next tick, b sent and a refused again.
+      tg.failures.push({ status, description }, null, { status, description });
+      expect(await deliver(T)).toMatchObject({ failed: ['deliverAlerts'] });
+      expect(sends(tg)).toHaveLength(1);
+      // Retried later, behind the others, so it cannot hold them back.
+      expect(await alertRow(a)).toMatchObject({
+        status: 'pending',
+        attempts: 1,
+        deliverAfter: T + 5 * MIN,
+      });
+      expect((await alertRow(b)).status).toBe('pending');
+      // Still refused: the run fails again, but b, now first, is sent.
+      expect(await deliver(T + 5 * MIN)).toMatchObject({ failed: ['deliverAlerts'] });
+      expect((await alertRow(b)).status).toBe('sent');
+      expect(await alertRow(a)).toMatchObject({ status: 'pending', attempts: 2 });
+      await deliver(T + 15 * MIN);
+      expect((await alertRow(a)).status).toBe('sent');
+    },
+  );
+
+  it('retries a 400 not about the chat without stopping the run or ever giving it up', async () => {
+    const tg = fakeTelegram();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const u = await user();
+    const v = await user();
+    const s = await show();
+    await track(u.id, s);
+    await track(v.id, s);
+    const poison = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 1 })]);
+    const other = await pendingAlert(v.id, [await episode(s, T - HOUR, { number: 2 })]);
+    await db.update(alerts).set({ attempts: 20 }).where(eq(alerts.id, poison));
+    tg.failures.push({ status: 400, description: 'Bad Request: something new' });
+    // The other User's alert, behind it, still goes out in the same tick.
+    expect(await deliver(T)).toMatchObject({ ran: ['deliverAlerts'], failed: [] });
+    expect((await alertRow(other)).status).toBe('sent');
+    expect(await alertRow(poison)).toMatchObject({
+      status: 'pending',
+      attempts: 21,
+      deliverAfter: T + HOUR,
+    });
+  });
+
+  it('fails the run at a second 400 in a row: our messages may be broken', async () => {
+    const tg = fakeTelegram();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const a = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 1 })]);
+    const b = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 2 })]);
+    tg.failures.push(
+      { status: 400, description: 'Bad Request: message text is empty' },
+      { status: 400, description: 'Bad Request: message text is empty' },
+    );
+    expect(await deliver(T)).toMatchObject({ failed: ['deliverAlerts'] });
+    expect((await alertRow(a)).status).toBe('pending');
+    expect((await alertRow(b)).status).toBe('pending');
+  });
+
+  it('retries a failed send no earlier than the end of the User’s Quiet Hours', async () => {
+    const tg = fakeTelegram();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const day = new Date(T);
+    const before = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 2, 58); // 23:58 local
+    const u = await user({ quiet: ['00:00', '08:00'] });
+    const s = await show();
+    await track(u.id, s);
+    const id = await pendingAlert(u.id, [await episode(s, before - HOUR)], before);
+    tg.failNext = true;
+    await deliver(before);
+    expect((await alertRow(id)).deliverAfter).toBe(before + 2 * MIN + 8 * HOUR);
+  });
+
+  it('retries a Telegram failure later, with a backoff, and goes on with the next alert', async () => {
+    const tg = fakeTelegram();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const a = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 1 })]);
+    const b = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 2 })]);
+    tg.failNext = true;
+    expect(await deliver(T)).toMatchObject({ ran: ['deliverAlerts'], failed: [] });
+    expect(await alertRow(a)).toMatchObject({
+      status: 'pending',
+      attempts: 1,
+      deliverAfter: T + 5 * MIN,
+    });
+    expect((await alertRow(b)).status).toBe('sent');
+    tg.failNext = true;
+    await deliver(T + 5 * MIN);
+    expect(await alertRow(a)).toMatchObject({ attempts: 2, deliverAfter: T + 15 * MIN });
+    await deliver(T + 15 * MIN);
+    expect((await alertRow(a)).status).toBe('sent');
+  });
+
+  it('stops as a failure at a second Telegram failure in a row, losing nothing', async () => {
+    const tg = fakeTelegram();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const ids = [];
+    for (let n = 1; n <= 3; n++) {
+      ids.push(await pendingAlert(u.id, [await episode(s, T - HOUR, { number: n })]));
+    }
+    tg.failNext = true;
+    tg.failNext = true;
+    expect(await deliver(T)).toMatchObject({ failed: ['deliverAlerts'] });
+    expect(await alertRow(ids[0]!)).toMatchObject({ status: 'pending', attempts: 1 });
+    expect(await alertRow(ids[1]!)).toMatchObject({ status: 'pending', attempts: 0 });
+    expect((await alertRow(ids[2]!)).status).toBe('pending');
+    // Telegram back: the next tick sends what is due.
+    await deliver(T + 5 * MIN);
+    expect(await Promise.all(ids.map(async (id) => (await alertRow(id)).status))).toEqual([
+      'sent',
+      'sent',
+      'sent',
+    ]);
+  });
+
+  it('counts only Telegram failures in a row: a sent alert in between resets the count', async () => {
+    const tg = fakeTelegram();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const ids = [];
+    for (let n = 1; n <= 3; n++) {
+      ids.push(await pendingAlert(u.id, [await episode(s, T - HOUR, { number: n })]));
+    }
+    tg.failures.push({ status: 500, description: 'boom' }, null, {
+      status: 500,
+      description: 'boom',
+    });
+    expect(await deliver(T)).toMatchObject({ ran: ['deliverAlerts'], failed: [] });
+    expect(await Promise.all(ids.map(async (id) => (await alertRow(id)).status))).toEqual([
+      'pending',
+      'sent',
+      'pending',
+    ]);
+  });
+
+  it('stops at once on a Telegram rate limit', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const a = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 1 })]);
+    const b = await pendingAlert(u.id, [await episode(s, T - HOUR, { number: 2 })]);
+    tg.failures.push({ status: 429, description: 'Too Many Requests: retry after 5' });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Not a failure: the rest wait for the next tick.
+    expect(await deliver(T)).toMatchObject({ ran: ['deliverAlerts'], failed: [] });
+    expect(sends(tg)).toHaveLength(1);
+    expect(await alertRow(a)).toMatchObject({ status: 'pending', attempts: 0, deliverAfter: T });
+    expect((await alertRow(b)).status).toBe('pending');
+    await deliver(T + 5 * MIN);
+    expect((await alertRow(a)).status).toBe('sent');
+  });
+
+  it(`sends at most ${MAX_SENDS_PER_CHAT} messages to one chat a tick, and goes on with others`, async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const v = await user();
+    const s = await show();
+    await track(u.id, s);
+    await track(v.id, s);
+    const mine = [];
+    for (let n = 0; n < MAX_SENDS_PER_CHAT + 2; n++) {
+      mine.push(await pendingAlert(u.id, [await episode(s, T - HOUR, { number: n + 1 })]));
+    }
+    const other = await pendingAlert(v.id, [await episode(s, T - HOUR, { number: 99 })]);
+    await deliver(T);
+    expect(sends(tg).filter((c) => c.body.chat_id === u.chatId)).toHaveLength(MAX_SENDS_PER_CHAT);
+    expect((await alertRow(other)).status).toBe('sent');
+    await deliver(T + 5 * MIN);
+    for (const id of mine) expect((await alertRow(id)).status).toBe('sent');
+  });
+
+  it('reaches a newer alert of another chat behind a full page of a capped chat', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const v = await user();
+    const s = await show();
+    await track(u.id, s);
+    await track(v.id, s);
+    for (let n = 0; n < 25; n++) {
+      await pendingAlert(u.id, [await episode(s, T - HOUR, { number: n + 1 })], T - HOUR);
+    }
+    const other = await pendingAlert(v.id, [await episode(s, T - HOUR, { number: 99 })]);
+    const r = await deliver(T);
+    expect(r).toMatchObject({ ran: ['deliverAlerts'], failed: [] });
+    expect((await alertRow(other)).status).toBe('sent');
+    expect(sends(tg)).toHaveLength(MAX_SENDS_PER_CHAT + 1);
+  });
+
+  it(`sends at most ${MAX_SENDS_PER_TICK} messages a tick, oldest first`, async () => {
+    const tg = fakeTelegram();
+    const s = await show();
+    const ep = await episode(s, T - HOUR);
+    const ids = [];
+    for (let n = 0; n < MAX_SENDS_PER_TICK + 3; n++) {
+      const u = await user();
+      await track(u.id, s);
+      ids.push(await pendingAlert(u.id, [ep], T - n * 1000));
+    }
+    await deliver(T);
+    expect(sends(tg)).toHaveLength(MAX_SENDS_PER_TICK);
+    // The 3 created last are the oldest due: sent first.
+    for (const id of ids.slice(-3)) expect((await alertRow(id)).status).toBe('sent');
+    await deliver(T + 5 * MIN);
+    expect(sends(tg)).toHaveLength(MAX_SENDS_PER_TICK + 3);
+  });
+
+  it('sends only New Episode Alerts: other kinds come with their own items', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const ep = await episode(s, T - HOUR);
+    const [row] = await db
+      .insert(alerts)
+      .values({ userId: u.id, kind: 'postponement', deliverAfter: T })
+      .returning({ id: alerts.id });
+    await db
+      .insert(alertEpisodes)
+      .values({ alertId: row!.id, userId: u.id, episodeId: ep, kind: 'postponement' });
+    await deliver(T);
+    expect(sends(tg)).toHaveLength(0);
+    expect((await alertRow(row!.id)).status).toBe('pending');
+  });
+
+  it('sends nothing while the bot is not configured', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const id = await pendingAlert(u.id, [await episode(s, T - HOUR)]);
+    await deliver(T, { env: { ...env, TELEGRAM_BOT_TOKEN: '' } });
+    expect(sends(tg)).toHaveLength(0);
+    expect((await alertRow(id)).status).toBe('pending');
+  });
+});
+
+describe('alert queue', () => {
+  it('creates nothing twice when the same alerts are created again', async () => {
+    const u = await user();
+    const s = await show();
+    const ep = await episode(s, T - MIN);
+    const queue = alertQueueRepository(env.DB);
+    const alert = { userId: u.id, deliverAfter: T, episodeIds: [ep] };
+    await queue.createNewEpisodeAlerts([alert]);
+    await queue.createNewEpisodeAlerts([alert]);
+    expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[ep]]);
+  });
+});
+
+describe('alerts end to end', () => {
+  it('announces an Episode within two ticks of it Airing', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const steps = [deliverAlerts, detectAired];
+    await tick(T, steps);
+    await episode(s, T + 2 * MIN);
+    await tick(T + 5 * MIN, steps); // detected
+    expect(tg.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(0);
+    await tick(T + 10 * MIN, steps); // delivered
+    expect(tg.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(1);
+  });
+});

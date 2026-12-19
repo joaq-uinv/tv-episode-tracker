@@ -75,7 +75,7 @@ afterEach(() => {
 
 describe('catalogRefresh step', () => {
   it('is registered before housekeeping, as architecture §8 orders them', () => {
-    expect(STEPS).toEqual([catalogRefresh, housekeeping]);
+    expect(STEPS.indexOf(catalogRefresh)).toBe(STEPS.indexOf(housekeeping) - 1);
   });
 
   it('refreshes tracked Shows TVmaze lists as updated, and records changed air times', async () => {
@@ -135,6 +135,13 @@ describe('catalogRefresh step', () => {
         episodeId: eps[0]!.id,
         previousAiredAt: T0 + 3 * DAY,
         newAiredAt: T0 + 10 * DAY,
+        detectedAt: T0,
+      }),
+      // A new Episode of a Show that had Episodes: from no date.
+      expect.objectContaining({
+        episodeId: eps[2]!.id,
+        previousAiredAt: null,
+        newAiredAt: T0 + 17 * DAY,
         detectedAt: T0,
       }),
     ]);

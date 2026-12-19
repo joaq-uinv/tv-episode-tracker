@@ -35,7 +35,12 @@ export function fakeTelegram(other?: (input: RequestInfo | URL) => Promise<Respo
       const { status, description } = failure;
       return Promise.resolve(Response.json({ ok: false, description }, { status }));
     }
-    const result = method === 'getMe' ? { username: 'episodios_test_bot' } : true;
+    const result =
+      method === 'getMe'
+        ? { username: 'episodios_test_bot' }
+        : method === 'sendMessage'
+          ? { message_id: 500 + state.calls.length }
+          : true;
     return Promise.resolve(Response.json({ ok: true, result }));
   });
   return state;

@@ -43,6 +43,13 @@
       "when": 1797708587068,
       "tag": "0005_episode_air_history",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797712195833,
+      "tag": "0006_alerts",
+      "breakpoints": true
     }
   ]
 }
