@@ -63,10 +63,15 @@ export interface Step {
   /**
    * Minimum time between the starts of two passes; 0 = every tick. A pass in
    * progress runs on every tick regardless, and a failing step is retried on
-   * every tick.
+   * every tick. A pass that took longer than this is due again on the tick
+   * after it completes.
    */
   everyMs: number;
-  /** The cost of the smallest unit of work; the step is not started without it. */
+  /**
+   * The cost of the smallest unit of work; the step is not started without
+   * it. A unit refused by the budget before any `progress` call counts as a
+   * failure, so declare the most a unit can cost.
+   */
   unitCost: Cost;
   /**
    * Does units of work while `budget.has(unitCost)`, starting at `cursor`
@@ -110,6 +115,9 @@ export interface TickResult {
  */
 export const DEFAULT_LIMITS: Required<Cost> = { fetches: 40, queries: 40 };
 
+/** Dispatcher queries outside any step: lock, load, the step's save, release. */
+const BOOKKEEPING_QUERIES = 4;
+
 /** No unit of work starts later than this after the tick took the lock. */
 export const TICK_DEADLINE_MS = 3 * 60_000;
 /**
@@ -135,7 +143,7 @@ export async function runTick(
   steps: Step[],
   opts: TickOptions,
 ): Promise<TickResult> {
-  checkSteps(steps, opts.lockKey);
+  checkSteps(steps, opts.lockKey, opts.limits);
   const clock = opts.clock ?? Date.now;
   const startedAt = clock();
   const budget = new Budget(opts.limits, { clock, deadline: startedAt + TICK_DEADLINE_MS });
@@ -208,6 +216,7 @@ export async function runTick(
 
         let bucket: string[];
         let record: StepRecord;
+        const cut = outcome.ok ? null : budgetCut(outcome.error, budget);
         if (outcome.ok) {
           bucket = result.ran;
           const complete = outcome.cursor === null;
@@ -218,8 +227,10 @@ export async function runTick(
             lastError: null,
             lastSuccessAt: complete ? passStartedAt : null,
           };
-        } else if (causedBy(outcome.error, BudgetExhaustedError)) {
-          // Ran out of budget mid-unit: not a failure, resume next tick.
+        } else if (cut && (cut === 'time' || checkpoint !== cursor)) {
+          // Ran out of budget mid-unit: not a failure, resume next tick. A unit
+          // refused by a limit before any progress would be refused on every
+          // tick, so that one is recorded as a failure below.
           bucket = result.ran;
           record = {
             cursor: checkpoint,
@@ -235,7 +246,14 @@ export async function runTick(
             cursor: checkpoint,
             passStartedAt,
             consecutiveFailures: failures + 1,
-            lastError: describeError(outcome.error, secrets),
+            lastError: cut
+              ? describeError(
+                  new Error('a unit of work costs more than the budget left for it', {
+                    cause: outcome.error,
+                  }),
+                  secrets,
+                )
+              : describeError(outcome.error, secrets),
             lastSuccessAt: null,
           };
         }
@@ -258,21 +276,34 @@ export async function runTick(
   return result;
 }
 
-/** Whether `error` or one of its causes (Drizzle wraps query errors) is a `type`. */
-function causedBy(error: unknown, type: new (...args: never[]) => Error): boolean {
+/**
+ * Which budget limit cut `error` short, if any, looking through its causes
+ * (Drizzle and the API clients wrap errors): a refusal by the budget, or a
+ * metered request (or the read of its body) aborted at the tick's deadline.
+ */
+function budgetCut(error: unknown, budget: Budget): BudgetExhaustedError['resource'] | null {
   let e: unknown = error;
-  for (let depth = 0; e instanceof Error && depth < 10; depth++) {
-    if (e instanceof type) return true;
-    e = (e as Error).cause;
+  for (let depth = 0; typeof e === 'object' && e !== null && depth < 10; depth++) {
+    if (e instanceof BudgetExhaustedError) return e.resource;
+    if ((e as { name?: unknown }).name === 'TimeoutError' && budget.remainingMs() <= 0) {
+      return 'time';
+    }
+    e = (e as { cause?: unknown }).cause;
   }
-  return false;
+  return null;
 }
 
-function checkSteps(steps: Step[], lockKey: string) {
+function checkSteps(steps: Step[], lockKey: string, limits: Required<Cost>) {
   const names = new Set<string>();
-  for (const { name } of steps) {
+  for (const { name, unitCost } of steps) {
     if (name === lockKey) throw new Error(`step name "${name}" is the dispatcher's lock key`);
     if (names.has(name)) throw new Error(`duplicate step name "${name}"`);
+    if (
+      (unitCost.fetches ?? 0) > limits.fetches ||
+      (unitCost.queries ?? 0) + BOOKKEEPING_QUERIES > limits.queries
+    ) {
+      throw new Error(`step "${name}" has a unit of work no tick can afford`);
+    }
     names.add(name);
   }
 }

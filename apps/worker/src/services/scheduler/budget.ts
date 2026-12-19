@@ -26,7 +26,10 @@ type Limit = Resource | 'time';
 const RESOURCES: Resource[] = ['fetches', 'queries'];
 
 export class BudgetExhaustedError extends Error {
-  constructor(resource: Limit, options?: ErrorOptions) {
+  constructor(
+    readonly resource: Limit,
+    options?: ErrorOptions,
+  ) {
     super(`tick budget exhausted: no ${resource} left`, options);
     this.name = 'BudgetExhaustedError';
   }
@@ -168,9 +171,10 @@ export function meteredD1(d1: D1Database, budget: Budget): D1Database {
             return target.exec(query);
           };
         case 'withSession':
-          // Not used by the app; refusing it keeps every query metered.
+        case 'dump':
+          // Not used by the app; refusing them keeps every query metered.
           return () => {
-            throw new Error('withSession is not available on a metered D1 binding');
+            throw new Error(`${String(prop)} is not available on a metered D1 binding`);
           };
         default: {
           const value: unknown = Reflect.get(target, prop, target);

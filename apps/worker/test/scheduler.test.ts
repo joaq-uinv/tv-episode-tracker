@@ -321,7 +321,8 @@ describe('dispatcher, after review', () => {
     expect(r.failed).toEqual([]);
     const row = (await states([name]))[name];
     expect(row?.consecutiveFailures).toBe(0);
-    expect(Number(row?.cursor)).toBeGreaterThan(0);
+    // 10 queries: lock and load, 6 for the step, its save and the release.
+    expect(row?.cursor).toBe('6');
     expect((await lockRow(lockKey))?.cursor).toBeNull();
   });
 
@@ -570,5 +571,125 @@ describe('dispatcher, after review run 2', () => {
     await tick([step], t0, { env: { TELEGRAM_WEBHOOK_SECRET: 'abcdefgh-0123-secret' } });
     expect(seen).toEqual({ TELEGRAM_WEBHOOK_SECRET: 'abcdefgh-0123-secret' });
     expect((await states([name]))[name]?.lastError).toBe('Error: webhook secret is <redacted>');
+  });
+});
+
+describe('dispatcher, after review run 3', () => {
+  const t0 = Date.UTC(2026, 11, 19, 18);
+
+  it('keeps the pass start across ticks cut short by the budget', async () => {
+    const name = unique('cut-pass');
+    const seen: number[] = [];
+    // Three units of one query; a tick of 5 queries leaves room for one.
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: { queries: 1 },
+      async run({ db: stepDb, passStartedAt, progress }, cursor) {
+        seen.push(passStartedAt);
+        let i = cursor === null ? 0 : Number(cursor);
+        while (i < 3) {
+          await stepDb.select().from(jobState).limit(1); // ignores budget.has
+          progress(String(++i));
+        }
+        return { cursor: null };
+      },
+    };
+    const limits = { fetches: 0, queries: 5 };
+    expect(await tick([step], t0, { limits })).toMatchObject({ ran: [name], failed: [] });
+    expect((await states([name]))[name]).toMatchObject({ cursor: '1', passStartedAt: t0 });
+    await tick([step], t0 + 5 * MIN, { limits });
+    await tick([step], t0 + 10 * MIN, { limits });
+    expect(seen).toEqual([t0, t0, t0]);
+    expect((await states([name]))[name]).toMatchObject({
+      cursor: null,
+      passStartedAt: null,
+      lastSuccessAt: t0,
+      consecutiveFailures: 0,
+    });
+  });
+
+  it('records a unit refused by a limit before any progress as a failure', async () => {
+    const name = unique('too-big');
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: { fetches: 1 }, // understated: the unit makes two calls
+      async run(ctx) {
+        await ctx.fetch('https://example.com/a');
+        await ctx.fetch('https://example.com/b');
+        ctx.progress('1');
+        return { cursor: null };
+      },
+    };
+    const fake: typeof fetch = () => Promise.resolve(new Response('ok'));
+    const r = await tick([step], t0, { fetch: fake, limits: { fetches: 1, queries: 40 } });
+    expect(r).toMatchObject({ ran: [], failed: [name] });
+    const row = (await states([name]))[name];
+    expect(row).toMatchObject({ cursor: null, consecutiveFailures: 1, passStartedAt: t0 });
+    expect(row?.lastError).toContain('costs more than the budget left');
+  });
+
+  it('refuses a step whose unit of work no tick can afford', async () => {
+    const step = (unitCost: Step['unitCost']): Step => ({
+      name: unique('huge'),
+      everyMs: 0,
+      unitCost,
+      run: () => Promise.resolve({ cursor: null }),
+    });
+    await expect(tick([step({ fetches: 41 })], t0)).rejects.toThrow('no tick can afford');
+    await expect(tick([step({ queries: 37 })], t0)).rejects.toThrow('no tick can afford');
+    expect(await tick([step({ fetches: 40, queries: 36 })], t0)).toMatchObject({ failed: [] });
+  });
+
+  it('treats a response body cut off at the deadline as out of budget', async () => {
+    const name = unique('slow-body');
+    let clockNow = t0;
+    // The headers arrive; the body read outlasts the tick's deadline.
+    const fake: typeof fetch = () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              clockNow = t0 + TICK_DEADLINE_MS;
+              controller.error(new DOMException('deadline', 'TimeoutError'));
+            },
+          }),
+        ),
+      );
+    const step: Step = {
+      name,
+      everyMs: 0,
+      unitCost: { fetches: 1 },
+      async run(ctx) {
+        await tvmazeProvider(ctx.fetch).search('uno');
+        return { cursor: null };
+      },
+    };
+    const r = await tick([step], t0, { fetch: fake, clock: () => clockNow });
+    expect(r).toMatchObject({ ran: [name], failed: [] });
+    expect((await states([name]))[name]).toMatchObject({
+      consecutiveFailures: 0,
+      passStartedAt: t0,
+    });
+  });
+
+  it('counts the interval from the start of a pass that spans several ticks', async () => {
+    const name = unique('hourly');
+    const log: string[] = [];
+    const step: Step = {
+      name,
+      everyMs: 60 * MIN,
+      unitCost: { queries: 1 },
+      async run({ db: stepDb }, cursor) {
+        log.push(cursor ?? 'start');
+        await stepDb.select().from(jobState).limit(1);
+        return { cursor: cursor === null ? '1' : null };
+      },
+    };
+    for (let i = 0; i <= 13; i++) await tick([step], t0 + i * 5 * MIN);
+    // Pass 1 starts at t0 and ends at t0+5; pass 2 is due at t0+60.
+    expect(log).toEqual(['start', '1', 'start', '1']);
+    expect((await states([name]))[name]?.lastSuccessAt).toBe(t0 + 60 * MIN);
   });
 });

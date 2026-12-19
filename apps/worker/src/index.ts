@@ -5,7 +5,7 @@ import { me } from './http/me';
 import { telegram } from './http/telegram';
 import { tracking } from './http/tracking';
 import { CatalogUnavailableError } from './providers/catalog';
-import { DEFAULT_LIMITS, runTick } from './services/scheduler/dispatcher';
+import { DEFAULT_LIMITS, describeError, runTick } from './services/scheduler/dispatcher';
 import { STEPS } from './services/scheduler/steps';
 import { apiSecurityHeaders, sameOrigin } from './security/webHardening';
 
@@ -44,12 +44,23 @@ export default {
   fetch: app.fetch,
   // The dispatcher (architecture §8), on the every-5-minutes Cron Trigger.
   async scheduled(controller, env) {
-    const result = await runTick(env.DB, STEPS, {
-      now: controller.scheduledTime,
-      limits: DEFAULT_LIMITS,
-      lockKey: 'dispatcher',
-      env: withoutDb(env),
-    });
+    const stepEnv = withoutDb(env);
+    let result;
+    try {
+      result = await runTick(env.DB, STEPS, {
+        now: controller.scheduledTime,
+        limits: DEFAULT_LIMITS,
+        lockKey: 'dispatcher',
+        env: stepEnv,
+      });
+    } catch (error) {
+      // Logged redacted: Drizzle's message carries the query's parameters.
+      const secrets = Object.values(stepEnv).filter((v): v is string => typeof v === 'string');
+      console.error('dispatcher: tick failed', describeError(error, secrets));
+      // No cause on purpose: the runtime would log the unredacted original.
+      // eslint-disable-next-line preserve-caught-error
+      throw new Error('dispatcher tick failed');
+    }
     // One line per tick, for tuning the budget from the Workers logs.
     console.log(JSON.stringify({ tick: controller.scheduledTime, ...result }));
   },

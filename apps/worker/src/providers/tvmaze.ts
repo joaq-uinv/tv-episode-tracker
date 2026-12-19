@@ -116,8 +116,9 @@ export function tvmazeProvider(
     if (!res.ok) throw new CatalogUnavailableError(`TVmaze answered ${res.status}`);
     try {
       return await res.json();
-    } catch {
-      throw new CatalogUnavailableError('TVmaze sent invalid JSON');
+    } catch (error) {
+      // The read can also be cut off by the scheduler's deadline: keep the cause.
+      throw new CatalogUnavailableError('TVmaze sent invalid JSON', 30, { cause: error });
     }
   }
 
