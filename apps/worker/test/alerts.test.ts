@@ -1451,6 +1451,29 @@ describe('Weekly Digest (FR-35)', () => {
     expect(await digests(u.id)).toHaveLength(1);
   });
 
+  it('closes an older Digest still pending when next week’s is made', async () => {
+    const monday = nextMonday();
+    const u = await user();
+    const [old] = await db
+      .insert(alerts)
+      .values({
+        userId: u.id,
+        kind: 'digest',
+        deliverAfter: monday - 7 * DAY,
+        createdAt: monday - 7 * DAY,
+      })
+      .returning({ id: alerts.id });
+    await digestRun(monday);
+    await digestRun(monday);
+    const all = await digests(u.id);
+    expect(
+      all.map((d) => [d.id === old!.id ? 'old' : 'new', d.status, d.externalMessageId]),
+    ).toEqual([
+      ['old', 'sent', null],
+      ['new', 'pending', null],
+    ]);
+  });
+
   it('pages Users across ticks when the budget runs out', async () => {
     const monday = nextMonday();
     const ids: string[] = [];
@@ -1518,21 +1541,16 @@ describe('Weekly Digest (FR-35)', () => {
       expect(text.endsWith('\n\n+3 capítulos más en la app.')).toBe(true);
     });
 
-    it('closes a Digest that waited 6 days, e.g. for a Linked Chat, and sends a late one', async () => {
+    it('sends a late Digest, listing the next 7 days from then', async () => {
       const tg = fakeTelegram();
       const u = await user();
       const s = await show();
       await track(u.id, s);
       await episode(s, T + HOUR);
-      const stale = await digest(u.id, T - 6 * DAY);
-      const fresh = await digest(u.id, T - 6 * DAY + MIN);
+      const late = await digest(u.id, T - 5 * DAY);
       await tick(T, [deliverAlerts]);
       expect(sends(tg)).toHaveLength(1);
-      expect((await alertsOf(u.id)).find((a) => a.id === stale)).toMatchObject({
-        status: 'sent',
-        externalMessageId: null,
-      });
-      expect((await alertsOf(u.id)).find((a) => a.id === fresh)?.externalMessageId).not.toBeNull();
+      expect((await alertsOf(u.id)).find((a) => a.id === late)?.externalMessageId).not.toBeNull();
     });
 
     it('sends nothing when nothing airs, or the User turned it off since', async () => {

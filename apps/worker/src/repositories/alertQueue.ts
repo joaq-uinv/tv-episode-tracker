@@ -331,12 +331,14 @@ export function alertQueueRepository(d1: D1Database) {
     /**
      * Creates this week's pending Weekly Digest for each entry, made at
      * `now`, in one D1 batch, unless the User has one made since `since`
-     * (see `DIGEST_DEDUPE_MS`): a redone unit creates nothing twice.
+     * (see `DIGEST_DEDUPE_MS`): a redone unit creates nothing twice. An
+     * older Digest still pending (it waited for a Linked Chat, or for
+     * Telegram) is closed without a message: this one replaces it.
      */
     async createDigests(digests: NewDigest[], since: number, now: number): Promise<void> {
       if (digests.length === 0) return;
       await d1.batch(
-        digests.map((g) =>
+        digests.flatMap((g) => [
           d1
             .prepare(
               `insert into alerts (user_id, kind, deliver_after, created_at)
@@ -345,7 +347,14 @@ export function alertQueueRepository(d1: D1Database) {
                  where user_id = ?1 and kind = 'digest' and created_at >= ?3)`,
             )
             .bind(g.userId, g.deliverAfter, since, now),
-        ),
+          // Only older ones: the Digest just made (or kept, when redone) is within `since`.
+          d1
+            .prepare(
+              `update alerts set status = 'sent', sent_at = ?3
+               where user_id = ?1 and kind = 'digest' and status = 'pending' and created_at < ?2`,
+            )
+            .bind(g.userId, since, now),
+        ]),
       );
     },
 
