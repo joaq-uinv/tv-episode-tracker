@@ -5,6 +5,8 @@ import { telegramConfigured } from '../../security/telegram';
 import { DIGEST_LINES_MAX, newEpisodeAlert, postponementNotice, weeklyDigest } from '../bot/alerts';
 import { budgetCut, type Step } from './dispatcher';
 
+/** A Weekly Digest older than this is not sent. */
+const DIGEST_STALE_MS = 24 * 60 * 60_000;
 /** A Weekly Digest lists the next 7 days (FR-35). */
 const DIGEST_DAYS_MS = 7 * 24 * 60 * 60_000;
 /** Due alerts read per query. */
@@ -45,8 +47,8 @@ const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEN
  * User has none gets no alert: detection needs a Linked Chat). A
  * Postponement Notice leaves out Episodes that have Aired since; one left
  * with nothing is marked sent without a message. A Weekly Digest reads its
- * Episodes when it is sent; with none, or turned off since, it is marked
- * sent without a message.
+ * Episodes when it is sent; with none, turned off since, or made over a
+ * day ago, it is marked sent without a message.
  *
  * Outcomes of a send:
  * - Telegram refuses this chat (403, or a 400 saying the chat is gone): the
@@ -103,15 +105,18 @@ export const deliverAlerts: Step = {
         const all = byAlert.get(alert.id) ?? [];
         let build: () => Promise<{ text: string; keyboard?: InlineKeyboard }>;
         if (alert.kind === 'digest') {
-          const episodes = alert.digestEnabled
-            ? await queue.digestEpisodes(
-                alert.userId,
-                ctx.now,
-                ctx.now + DIGEST_DAYS_MS,
-                DIGEST_LINES_MAX,
-              )
-            : [];
-          // Turned off since, or nothing airs this week: no message.
+          // A Digest is for its week: one that waited a day (no Linked Chat, retries) is dropped.
+          const current = alert.createdAt > ctx.now - DIGEST_STALE_MS;
+          const episodes =
+            alert.digestEnabled && current
+              ? await queue.digestEpisodes(
+                  alert.userId,
+                  ctx.now,
+                  ctx.now + DIGEST_DAYS_MS,
+                  DIGEST_LINES_MAX,
+                )
+              : [];
+          // Turned off since, stale, or nothing airs this week: no message.
           if (episodes.length === 0) {
             await queue.finish(alert.id, 'sent', ctx.now, null);
             handled(alert.id);

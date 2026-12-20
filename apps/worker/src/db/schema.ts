@@ -315,7 +315,8 @@ export const alerts = sqliteTable(
   },
   (t) => [
     index('alerts_due_idx').on(t.status, t.deliverAfter),
-    index('alerts_user_idx').on(t.userId),
+    // A User's alerts of one kind by age: the weekly Digest's "one a week" check.
+    index('alerts_user_kind_idx').on(t.userId, t.kind, t.createdAt),
     check('alerts_kind_check', oneOf(t.kind, ALERT_KINDS)),
     check('alerts_status_check', oneOf(t.status, ALERT_STATUSES)),
   ],

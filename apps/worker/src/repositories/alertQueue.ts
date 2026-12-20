@@ -106,6 +106,7 @@ export interface NewAlert {
 
 export interface DueAlert {
   id: number;
+  createdAt: number;
   kind: DeliveredKind;
   /** The alert's own User, for a Weekly Digest's Episodes. */
   userId: string;
@@ -131,10 +132,15 @@ export interface DigestUser {
 
 export interface NewDigest {
   userId: string;
-  /** This week's Digest instant: a Digest made since then means this one exists. */
-  dueAt: number;
   deliverAfter: number;
 }
+
+/**
+ * A Digest made this recently means this week's exists: longer than any
+ * gap between two zones' Monday 09:00 (26 hours, UTC+14 to UTC−12), so a
+ * User who changes time zone mid-week gets one, and shorter than a week.
+ */
+export const DIGEST_DEDUPE_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** An Episode a Weekly Digest lists, with how many the Digest has in all. */
 export interface DigestEpisode {
@@ -301,8 +307,11 @@ export function alertQueueRepository(d1: D1Database) {
       );
     },
 
-    /** The next `limit` Users after `after` (by id) who want the Weekly Digest and have a Linked Chat. */
-    async digestUsers(after: string, limit: number): Promise<DigestUser[]> {
+    /**
+     * The next `limit` Users after `after` (by id) who want the Weekly
+     * Digest, have a Linked Chat and have no Digest made since `since`.
+     */
+    async digestUsers(after: string, since: number, limit: number): Promise<DigestUser[]> {
       const { results } = await d1
         .prepare(
           `select u.id as userId, u.time_zone as timeZone,
@@ -310,19 +319,21 @@ export function alertQueueRepository(d1: D1Database) {
            from users u
            where u.digest_enabled = 1 and u.id > ?1
              and exists (select 1 from telegram_links l where l.user_id = u.id)
+             and not exists (select 1 from alerts a
+               where a.user_id = u.id and a.kind = 'digest' and a.created_at >= ?3)
            order by u.id limit ?2`,
         )
-        .bind(after, limit)
+        .bind(after, limit, since)
         .all<DigestUser>();
       return results;
     },
 
     /**
      * Creates this week's pending Weekly Digest for each entry, made at
-     * `now`, in one D1 batch, unless the User has one made since its Digest
-     * instant: a redone unit creates nothing twice.
+     * `now`, in one D1 batch, unless the User has one made since `since`
+     * (see `DIGEST_DEDUPE_MS`): a redone unit creates nothing twice.
      */
-    async createDigests(digests: NewDigest[], now: number): Promise<void> {
+    async createDigests(digests: NewDigest[], since: number, now: number): Promise<void> {
       if (digests.length === 0) return;
       await d1.batch(
         digests.map((g) =>
@@ -333,7 +344,7 @@ export function alertQueueRepository(d1: D1Database) {
                where not exists (select 1 from alerts
                  where user_id = ?1 and kind = 'digest' and created_at >= ?3)`,
             )
-            .bind(g.userId, g.deliverAfter, g.dueAt, now),
+            .bind(g.userId, g.deliverAfter, since, now),
         ),
       );
     },
@@ -375,7 +386,7 @@ export function alertQueueRepository(d1: D1Database) {
     async due(now: number, limit: number, skipChats: number[] = []): Promise<DueAlert[]> {
       const { results } = await d1
         .prepare(
-          `select a.id, a.kind, a.user_id as userId, u.digest_enabled as digestEnabled,
+          `select a.id, a.created_at as createdAt, a.kind, a.user_id as userId, u.digest_enabled as digestEnabled,
              a.attempts, l.chat_id as chatId, u.time_zone as timeZone,
              u.quiet_start as quietStart, u.quiet_end as quietEnd
            from alerts a

@@ -1438,6 +1438,19 @@ describe('Weekly Digest (FR-35)', () => {
     expect(await digests(late.id)).toMatchObject([{ deliverAfter: monday + HOUR }]);
   });
 
+  it('makes one Digest a week even when the User changes time zone mid-week', async () => {
+    const monday = nextMonday();
+    const u = await user();
+    await db.update(users).set({ timeZone: 'Asia/Tokyo' }).where(eq(users.id, u.id));
+    await digestRun(monday - 12 * HOUR);
+    await db
+      .update(users)
+      .set({ timeZone: 'America/Argentina/Buenos_Aires' })
+      .where(eq(users.id, u.id));
+    await digestRun(monday);
+    expect(await digests(u.id)).toHaveLength(1);
+  });
+
   it('pages Users across ticks when the budget runs out', async () => {
     const monday = nextMonday();
     const ids: string[] = [];
@@ -1450,10 +1463,10 @@ describe('Weekly Digest (FR-35)', () => {
   describe('delivery', () => {
     const sends = (tg: ReturnType<typeof fakeTelegram>) =>
       tg.calls.filter((c) => c.method === 'sendMessage');
-    async function digest(userId: string) {
+    async function digest(userId: string, createdAt = T) {
       const [row] = await db
         .insert(alerts)
-        .values({ userId, kind: 'digest', deliverAfter: T })
+        .values({ userId, kind: 'digest', deliverAfter: T, createdAt })
         .returning({ id: alerts.id });
       return row!.id;
     }
@@ -1503,6 +1516,23 @@ describe('Weekly Digest (FR-35)', () => {
       const text = String(sends(tg)[0]?.body.text);
       expect(text.split('\n').filter((l) => l.startsWith('   '))).toHaveLength(20);
       expect(text.endsWith('\n\n+3 capítulos más en la app.')).toBe(true);
+    });
+
+    it('drops a Digest that waited over a day, e.g. for a Linked Chat', async () => {
+      const tg = fakeTelegram();
+      const u = await user();
+      const s = await show();
+      await track(u.id, s);
+      await episode(s, T + HOUR);
+      const stale = await digest(u.id, T - DAY);
+      const fresh = await digest(u.id, T - DAY + MIN);
+      await tick(T, [deliverAlerts]);
+      expect(sends(tg)).toHaveLength(1);
+      expect((await alertsOf(u.id)).find((a) => a.id === stale)).toMatchObject({
+        status: 'sent',
+        externalMessageId: null,
+      });
+      expect((await alertsOf(u.id)).find((a) => a.id === fresh)?.externalMessageId).not.toBeNull();
     });
 
     it('sends nothing when nothing airs, or the User turned it off since', async () => {

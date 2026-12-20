@@ -50,6 +50,13 @@
       "when": 1797712195833,
       "tag": "0006_alerts",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797807178688,
+      "tag": "0007_alerts_user_kind",
+      "breakpoints": true
     }
   ]
 }
