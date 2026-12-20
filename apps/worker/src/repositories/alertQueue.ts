@@ -52,6 +52,22 @@ const POSTPONED = `
     and e.aired_at >= h.previous_aired_at + ${POSTPONED_BY_MS}
   group by e.id`;
 
+/**
+ * The User `t.user_id` was alerted about Episode `e` at its instant now: a New
+ * Episode Alert for it is pending, failed, or was sent at or after that
+ * instant, or sent before it with no Postponement Notice made since. So an
+ * Episode postponed after its alert is alerted again when it Airs at its new
+ * instant (FR-30), but not when the postponement is undone back to an
+ * instant already out when it was alerted, nor after a mere correction.
+ */
+const ALERTED = `
+  select 1 from alert_episodes a join alerts aa on aa.id = a.alert_id
+  where a.user_id = t.user_id and a.episode_id = e.id and a.kind = 'new_episode'
+    and not (aa.status = 'sent' and aa.sent_at < e.aired_at and exists (
+      select 1 from alert_episodes p join alerts pa on pa.id = p.alert_id
+      where p.user_id = a.user_id and p.episode_id = e.id and p.kind = 'postponement'
+        and pa.created_at >= aa.sent_at))`;
+
 /** Alert kinds the queue creates and delivers so far. */
 export type QueuedKind = 'new_episode' | 'postponement';
 
@@ -120,10 +136,8 @@ export function alertQueueRepository(d1: D1Database) {
      * The next `limit` Release Batches Aired in `(lo, hi]`, after `after` in
      * (Show id, instant) order, with each User to alert about each Episode:
      * Users with a Linked Chat who track the Show as Watching, have not
-     * Watched the Episode (FR-37) and were not alerted about it yet. A
-     * Postponement Notice takes the Episode out of its New Episode Alert, to
-     * be alerted again at its new instant; a notice made at or after the
-     * instant it has now (a postponement undone) means it was alerted then. A whole
+     * Watched the Episode (FR-37) and were not alerted about it at this
+     * instant (see `ALERTED`). A whole
      * Batch is always on one page.
      */
     async airedBatches(
@@ -148,11 +162,7 @@ export function alertQueueRepository(d1: D1Database) {
              and exists (select 1 from telegram_links l where l.user_id = t.user_id)
              and not exists (select 1 from watch_states w
                where w.user_id = t.user_id and w.episode_id = e.id and w.watched = 1)
-             and not exists (select 1 from alert_episodes a
-               where a.user_id = t.user_id and a.episode_id = e.id and a.kind = 'new_episode')
-             and not exists (select 1 from alert_episodes p join alerts pa on pa.id = p.alert_id
-               where p.user_id = t.user_id and p.episode_id = e.id and p.kind = 'postponement'
-                 and pa.created_at >= e.aired_at)
+             and not exists (${ALERTED})
            left join users u on u.id = t.user_id
            order by e.show_id, e.aired_at, e.id`,
         )
@@ -209,10 +219,10 @@ export function alertQueueRepository(d1: D1Database) {
     /**
      * Creates one pending alert of `kind` per entry, made at `now`, in one
      * D1 batch (one transaction). A New Episode Alert leaves out Episodes
-     * the User was already alerted about (the unique index), and an alert
-     * left with no Episode is removed, so a redone unit creates nothing
-     * twice. A Postponement Notice also takes its Episodes out of the User's
-     * New Episode Alert, so each is alerted again when it Airs (FR-30).
+     * the User was already alerted about (the unique index; an Episode
+     * alerted again at a new instant is first taken out of its earlier, sent
+     * alert), and an alert left with no Episode is removed, so a redone unit
+     * creates nothing twice.
      */
     async createAlerts(kind: QueuedKind, alerts: NewAlert[], now: number): Promise<void> {
       if (alerts.length === 0) return;
@@ -220,6 +230,20 @@ export function alertQueueRepository(d1: D1Database) {
         alerts.flatMap((a) => {
           const episodeIds = JSON.stringify(a.episodeIds);
           const statements = [
+            // Alerted again at a new instant (see ALERTED): the earlier, sent alert gives up
+            // the Episode. A pending one, as after a redone unit, keeps it, and the unique
+            // index then leaves the Episode out of this alert.
+            ...(kind === 'new_episode'
+              ? [
+                  d1
+                    .prepare(
+                      `delete from alert_episodes where user_id = ?1 and kind = 'new_episode'
+                       and episode_id in (select value from json_each(?2))
+                       and alert_id in (select id from alerts where status = 'sent')`,
+                    )
+                    .bind(a.userId, episodeIds),
+                ]
+              : []),
             d1
               .prepare(
                 `insert into alerts (user_id, kind, deliver_after, created_at)
@@ -241,16 +265,6 @@ export function alertQueueRepository(d1: D1Database) {
                and not exists (select 1 from alert_episodes ae where ae.alert_id = alerts.id)`,
             ),
           ];
-          if (kind === 'postponement') {
-            statements.push(
-              d1
-                .prepare(
-                  `delete from alert_episodes where user_id = ?1 and kind = 'new_episode'
-                   and episode_id in (select value from json_each(?2))`,
-                )
-                .bind(a.userId, episodeIds),
-            );
-          }
           return statements;
         }),
       );

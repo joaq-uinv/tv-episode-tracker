@@ -973,6 +973,8 @@ describe('Postponement Notices (FR-34)', () => {
         kind: 'new_episode',
         deliverAfter: T - DAY,
         status: 'sent',
+        // Sent a few minutes after the Episodes of alerted() Aired.
+        sentAt: T - 55 * MIN,
         externalMessageId: 1,
       })
       .returning({ id: alerts.id });
@@ -1147,6 +1149,52 @@ describe('Postponement Notices (FR-34)', () => {
     await move(ep, T - HOUR, T + DAY);
     await postponedWindow(T - 5 * MIN, T);
     expect(await notices(u.id)).toEqual([]);
+  });
+
+  it('alerts again when a postponement is corrected to an instant after the first alert', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Corrected to half an hour ago: after the first alert went out, before the notice.
+    await move(ep, T + DAY, T - 30 * MIN, T + 4 * MIN);
+    await detectWindow(T, T + 5 * MIN);
+    const fresh = (await alertsOf(u.id)).filter(
+      (a) => a.kind === 'new_episode' && a.status === 'pending',
+    );
+    expect(fresh.map((a) => a.episodeIds)).toEqual([[ep]]);
+    // Redone: still one.
+    await detectWindow(T, T + 5 * MIN);
+    expect((await alertsOf(u.id)).filter((a) => a.kind === 'new_episode')).toHaveLength(2);
+  });
+
+  it('does not alert again after a correction with no notice since the alert', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + HOUR);
+    await postponedWindow(T - 5 * MIN, T);
+    await detectWindow(T + 55 * MIN, T + HOUR + 5 * MIN);
+    // The second alert is sent; then a 30-minute correction, which Airs too.
+    await db
+      .update(alerts)
+      .set({ status: 'sent', sentAt: T + HOUR + 5 * MIN, externalMessageId: 3 })
+      .where(eq(alerts.status, 'pending'));
+    await move(ep, T + HOUR, T + HOUR + 30 * MIN, T + HOUR + 10 * MIN);
+    await detectWindow(T + HOUR + 25 * MIN, T + HOUR + 35 * MIN);
+    expect((await alertsOf(u.id)).filter((a) => a.kind === 'new_episode')).toHaveLength(2);
+  });
+
+  it('tells a later postponement after a notice closed without a message', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Undone; the notice then goes out with nothing left to tell.
+    await move(ep, T + DAY, T - HOUR, T + 4 * MIN);
+    await db
+      .update(alerts)
+      .set({ status: 'sent', sentAt: T + 5 * MIN })
+      .where(eq(alerts.kind, 'postponement'));
+    await move(ep, T - HOUR, T + 2 * DAY, T + 9 * MIN);
+    await postponedWindow(T + 5 * MIN, T + 10 * MIN);
+    expect(await notices(u.id)).toHaveLength(2);
   });
 
   it('does not alert again when a postponement is undone', async () => {
