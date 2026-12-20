@@ -96,7 +96,7 @@ S02E01 · "Piloto"
 [📋 Ver lista]  [✅ Vistos hasta S02E08]
 ```
 
-`[📋 Ver lista]` edits the message into the Batch's Episodes, each with ✅ or ◻️ (up to 30 lines, then "+N más"), with `[✅ Vistos hasta S02E08]` while any is Unwatched and `[📂 Ver temporada]`. `[✅ Vistos hasta S02E08]` marks Watched every Aired Episode up to the Batch's last one, earlier seasons included and Specials left out (FR-22), answers "✓ N marcados" and edits the message to `✅ Vistos hasta S02E08 · Ciudad Norte` + `[📂 Ver temporada]`. A Batch of Specials only has no "Vistos hasta" button.
+`[📋 Ver lista]` edits the message into the Batch's Episodes, each with ✅ or ◻️ (up to 30 lines, then "+N más"), with `[✅ Vistos hasta S02E08]` and `[📂 Ver temporada]`. `[✅ Vistos hasta S02E08]` marks Watched every Aired Episode up to the Batch's last one, earlier seasons included and Specials left out (FR-22), answers "✓ N marcados" (or "Ya estaban vistos") and edits the message to `✅ Vistos hasta S02E08 · Ciudad Norte` + `[📂 Ver temporada]`; if that Episode has been moved to the future meanwhile, the message names the last Aired one marked instead, and if none has Aired it only answers "Ese capítulo todavía no salió". A Batch of Specials only has no "Vistos hasta" button.
 
 Until the "Pendientes de la serie" item of plan 1e, a single-Episode alert shows only `[✅ Visto]`.
 

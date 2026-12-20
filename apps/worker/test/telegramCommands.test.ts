@@ -482,7 +482,7 @@ describe('alert buttons (FR-22, FR-31, FR-51)', () => {
   });
 
   it('📋 Ver lista lists the Batch with its Watch States', async () => {
-    const { chatId, alertId, ids } = await seedBatch();
+    const { chatId, alertId } = await seedBatch();
     const list = await tap(chatId, await signed(chatId, 'l', alertId));
     expect(list.method).toBe('editMessageText');
     expect(list.body.text).toBe(
@@ -494,7 +494,6 @@ describe('alert buttons (FR-22, FR-31, FR-51)', () => {
     ]);
     const season = await tap(chatId, buttonFor('Ver temporada', list));
     expect(season.body.text).toContain('Temporada 2');
-    expect(ids.s2e1).toBeGreaterThan(0);
   });
 
   it('✅ Vistos hasta marks every Aired Episode up to there, once', async () => {
@@ -530,10 +529,41 @@ describe('alert buttons (FR-22, FR-31, FR-51)', () => {
     // Pressed again: nothing left to mark.
     await tap(chatId, upTo);
     expect(answers().at(-1)).toBe('Ya estaban vistos');
-    // The list now shows them Watched and offers no mark-up-to.
+    // The list now shows them Watched, and still offers mark-up-to for earlier Episodes.
     const again = await tap(chatId, await signed(chatId, 'l', alertId));
     expect(again.body.text).toContain('✅ S02E03');
-    expect(buttons(again).map((b) => b.text)).toEqual(['📂 Ver temporada']);
+    expect(buttons(again).map((b) => b.text)).toEqual([
+      '✅ Vistos hasta S02E03',
+      '📂 Ver temporada',
+    ]);
+    await repos.watchStates.apply(userId, {
+      episodeId: ids.s1e2,
+      watched: false,
+      changedAt: Date.now() + 1,
+      source: 'app',
+    });
+    await tap(chatId, buttonFor('Vistos hasta', again));
+    expect(answers().at(-1)).toBe('✓ 1 marcado');
+    expect(await watchedOf(userId, ids.s1e2)).toBe(true);
+  });
+
+  it('names the last Aired Episode when the target was moved to the future', async () => {
+    const { userId, chatId, ids } = await seedBatch();
+    await db
+      .update(episodes)
+      .set({ airedAt: Date.now() + DAY })
+      .where(eq(episodes.id, ids.s2e3));
+    const done = await tap(chatId, await signed(chatId, 't', ids.s2e3));
+    expect(done.body.text).toBe('✅ Vistos hasta S02E02 · Ciudad Norte');
+    expect(answers().at(-1)).toBe('✓ 3 marcados');
+    expect(await watchedOf(userId, ids.s2e3)).toBe(false);
+    // Nothing Aired up to there: only an answer.
+    const future = await seedShow(userId, 'Estreno', 'watching', [
+      { season: 1, number: 1, airedAt: Date.now() + DAY },
+    ]);
+    await tap(chatId, await signed(chatId, 't', future.episodeIds[0]!));
+    expect(answers().at(-1)).toBe(TEXT.notAiredYet);
+    expect(await watchedOf(userId, future.episodeIds[0]!)).toBe(false);
   });
 
   it('a redelivered ✅ Vistos hasta press is applied once', async () => {

@@ -166,7 +166,7 @@ The main defence against leaks between Users is structural:
 | `PUT /shows/:id` | Upsert; same body twice = same state (`status_changed_at` moves only on a real change). |
 | `DELETE /shows/:id` | Deleting what is already gone is a no-op answered 204. |
 | Telegram webhook | Insert `update_id` into `telegram_updates` first; conflict → return 200 and do nothing. If handling then fails for a transient reason (D1, network, a Telegram 5xx or 429), the row is deleted and the webhook answers 500, so Telegram redelivers (a message may be sent twice; a watch change cannot apply twice, see the next row; a link already made answers "linked" again). A permanent Telegram refusal (any other 4xx, e.g. the User blocked the bot) is logged and acknowledged, so it is not retried. If the Worker dies between the insert and the end, the update is lost: an accepted gap for a single-User bot (the User repeats the action). Respond 200 quickly; heavy work stays bounded. |
-| Telegram callback buttons | Map to the same `watch-states` service with `opId = "tg:" + callback_query.id`. |
+| Telegram callback buttons | Map to the same `watch-states` service with `opId = "tg:" + callback_query.id`; a button that marks several Episodes (`t`, mark up to here) sends one op per Episode, `"tg:" + callback_query.id + ":" + episodeId`, so a redelivered press is a duplicate. |
 | Trakt push (`add`) | Not idempotent on Trakt's side (multiple plays). Outbox item → on retry, first `GET /sync/history/episodes/:traktId` for that user; if already present at/after `changed_at`, mark done without posting. |
 | Trakt push (`remove`) | Idempotent. |
 | Trakt pull | Applying a remote change equal to local state is a no-op; LWW on timestamps. |

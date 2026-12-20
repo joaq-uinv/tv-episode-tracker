@@ -293,7 +293,7 @@ export async function seasonView(d: ViewDeps, episodeId: number): Promise<View> 
 /**
  * A Release Batch alert's Episodes, each with ✅ or ◻️ (the `l` button,
  * FR-31), or undefined if the alert is not this User's or covers nothing
- * now. [✅ Vistos hasta …] marks up to the Batch's last Episode (FR-22).
+ * now. [✅ Vistos hasta …] marks up to the Batch's last non-Special (FR-22).
  */
 export async function batchView(d: ViewDeps, alertId: number): Promise<View | undefined> {
   const list = await d.repos.alerts.batch(d.userId, alertId);
@@ -306,7 +306,8 @@ export async function batchView(d: ViewDeps, alertId: number): Promise<View | un
   if (list.length > BATCH_LIST_MAX) lines.push(`+${list.length - BATCH_LIST_MAX} más`);
   const keyboard: InlineKeyboard = [];
   const target = upToTarget(list);
-  if (target && list.some((e) => !e.watched)) {
+  // Offered even when the Batch is all Watched: earlier Episodes may not be (FR-22).
+  if (target) {
     keyboard.push([await button(d, `✅ Vistos hasta ${episodeCode(target)}`, 't', target.id)]);
   }
   keyboard.push([await button(d, '📂 Ver temporada', 'v', first.id)]);

@@ -298,7 +298,7 @@ const UP_TO_CHUNK = 500;
 /**
  * [✅ Vistos hasta …] (FR-22, FR-51): marks Watched every Aired, still
  * Unwatched Episode up to this one in story order (non-Specials, plus the
- * Episode itself). Each op id is the press plus the Episode, so a
+ * Episode itself), and names the last Aired one in the edited message. Each op id is the press plus the Episode, so a
  * redelivered press is a duplicate.
  */
 async function markUpTo(
@@ -322,9 +322,16 @@ async function markUpTo(
       .filter((s) => s.watched)
       .map((s) => s.episodeId),
   );
-  const pending = upToHere(await deps.catalog.episodes(ep.showId), ep).filter(
-    (e) => isAired(e, deps.now) && !watched.has(e.id),
+  const aired = upToHere(await deps.catalog.episodes(ep.showId), ep).filter((e) =>
+    isAired(e, deps.now),
   );
+  // Moved to the future since the alert: the message names the last Aired one instead.
+  const last = aired.at(-1);
+  if (!last) {
+    await deps.telegram.answerCallback(queryId, TEXT.notAiredYet);
+    return;
+  }
+  const pending = aired.filter((e) => !watched.has(e.id));
   let marked = 0;
   for (let i = 0; i < pending.length; i += UP_TO_CHUNK) {
     const results = await deps.tracking.applyWatchOps(
@@ -347,7 +354,7 @@ async function markUpTo(
   }
   const answer =
     marked === 0 ? 'Ya estaban vistos' : `✓ ${marked} ${marked === 1 ? 'marcado' : 'marcados'}`;
-  return redraw(await upToHereDoneView(view, ep), answer);
+  return redraw(await upToHereDoneView(view, { ...last, showName: ep.showName }), answer);
 }
 
 /**
