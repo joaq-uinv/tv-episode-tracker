@@ -3,6 +3,8 @@ import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { createDb } from '../src/db/client';
 import {
+  alertEpisodes,
+  alerts,
   passkeys,
   recoveryCodes,
   sessions,
@@ -49,6 +51,26 @@ async function snapshotB({ db, b }: TwoUsers) {
 }
 
 const cases: IsolationCase[] = [
+  {
+    covers: 'alerts.batch',
+    name: 'does not return the Episodes of B’s alert',
+    async run({ db, repos, a, b, episodeIds }) {
+      const [alert] = await db
+        .insert(alerts)
+        .values({ userId: b, kind: 'new_episode', deliverAfter: 0, status: 'sent' })
+        .returning({ id: alerts.id });
+      await db.insert(alertEpisodes).values(
+        episodeIds.map((episodeId) => ({
+          alertId: alert!.id,
+          userId: b,
+          episodeId,
+          kind: 'new_episode' as const,
+        })),
+      );
+      expect(await repos.alerts.batch(b, alert!.id)).toHaveLength(2);
+      expect(await repos.alerts.batch(a, alert!.id)).toEqual([]);
+    },
+  },
   {
     covers: 'trackedShows.list',
     name: 'does not return B’s Tracked Shows',

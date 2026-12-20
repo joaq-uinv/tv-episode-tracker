@@ -1,7 +1,7 @@
 import type { InlineKeyboard } from '../../providers/telegram';
 import { signCallback } from '../../security/telegram';
 import { airDay, dayLabel } from './format';
-import { clip, episodeLine } from './messages';
+import { clip, episodeCode, episodeLine } from './messages';
 
 /** An Episode as an alert shows it. */
 export interface AlertEpisodeView {
@@ -20,10 +20,13 @@ export const BATCH_LINES_MAX = 10;
 
 /**
  * A New Episode Alert (design §4): one Episode with [✅ Visto], or a
- * Release Batch ("8 capítulos nuevos (T2)") with a button to its season
- * page, where each Episode can be marked. Plain text, like every bot message.
+ * Release Batch ("8 capítulos nuevos (T2)") with [📋 Ver lista] (the
+ * Batch's Episodes with their Watch States, `l` with the alert id) and
+ * [✅ Vistos hasta S02E08] (mark up to the Batch's last Episode, `t`).
+ * Plain text, like every bot message.
  */
 export async function newEpisodeAlert(
+  alertId: number,
   episodes: AlertEpisodeView[],
   chatId: number,
   secret: string,
@@ -51,17 +54,30 @@ export async function newEpisodeAlert(
   const lines = [`📺 ${show} · ${episodes.length} capítulos nuevos${where}`, aired, ''];
   for (const ep of episodes.slice(0, BATCH_LINES_MAX)) lines.push(episodeLine(ep, 40));
   if (episodes.length > BATCH_LINES_MAX) lines.push(`+${episodes.length - BATCH_LINES_MAX} más`);
-  return {
-    text: lines.join('\n'),
-    keyboard: [
-      [
-        {
-          text: '📂 Ver temporada',
-          callback_data: await signCallback(secret, chatId, 'v', first.id),
-        },
-      ],
-    ],
-  };
+  const row = [
+    { text: '📋 Ver lista', callback_data: await signCallback(secret, chatId, 'l', alertId) },
+  ];
+  const target = upToTarget(episodes);
+  if (target) {
+    row.push({
+      text: `✅ Vistos hasta ${episodeCode(target)}`,
+      callback_data: await signCallback(secret, chatId, 't', target.id),
+    });
+  }
+  return { text: lines.join('\n'), keyboard: [row] };
+}
+
+/**
+ * The Episode a Release Batch's [✅ Vistos hasta …] marks up to: its last
+ * non-Special in story order (undefined for a Batch of Specials only).
+ */
+export function upToTarget<
+  E extends { season: number; number: number; id: number; isSpecial: boolean },
+>(episodes: readonly E[]): E | undefined {
+  return episodes
+    .filter((e) => !e.isSpecial)
+    .sort((a, b) => a.season - b.season || a.number - b.number || a.id - b.id)
+    .at(-1);
 }
 
 /** The User's time zone, or UTC if this runtime does not know it. */
