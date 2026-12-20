@@ -941,8 +941,8 @@ describe('alert queue', () => {
     const ep = await episode(s, T - MIN);
     const queue = alertQueueRepository(env.DB);
     const alert = { userId: u.id, deliverAfter: T, episodeIds: [ep] };
-    await queue.createAlerts('new_episode', [alert]);
-    await queue.createAlerts('new_episode', [alert]);
+    await queue.createAlerts('new_episode', [alert], T);
+    await queue.createAlerts('new_episode', [alert], T);
     expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[ep]]);
   });
 });
@@ -1079,14 +1079,58 @@ describe('Postponement Notices (FR-34)', () => {
     for (const x of [watched, paused, unlinked, special]) expect(await notices(x.u.id)).toEqual([]);
   });
 
-  it('tells a User once per Episode, even when redone or postponed again', async () => {
+  it('creates nothing twice when redone', async () => {
     const { u, ep } = await alerted();
     await move(ep, T - HOUR, T + DAY);
     await postponedWindow(T - 5 * MIN, T);
     await postponedWindow(T - 5 * MIN, T);
+    expect(await notices(u.id)).toHaveLength(1);
+  });
+
+  it('tells each later postponement once the earlier notice was sent, not while it waits', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Moved again while the first notice waits: that one will show the instant as it is then.
     await move(ep, T + DAY, T + 2 * DAY, T + 4 * MIN);
     await postponedWindow(T, T + 5 * MIN);
     expect(await notices(u.id)).toHaveLength(1);
+    await db
+      .update(alerts)
+      .set({ status: 'sent', sentAt: T + 6 * MIN })
+      .where(eq(alerts.userId, u.id));
+    // Moved again after it was sent: told again.
+    await move(ep, T + 2 * DAY, T + 3 * DAY, T + 9 * MIN);
+    await postponedWindow(T + 5 * MIN, T + 10 * MIN);
+    expect((await notices(u.id)).map((n) => n.status)).toEqual(['sent', 'pending']);
+    await postponedWindow(T + 5 * MIN, T + 10 * MIN);
+    expect(await notices(u.id)).toHaveLength(2);
+  });
+
+  it('does not tell a move again when the notice sent since already shows it', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Moved again, and the waiting notice is sent (with the new instant) before the move is read.
+    await move(ep, T + DAY, T + 2 * DAY, T + 4 * MIN);
+    await db
+      .update(alerts)
+      .set({ status: 'sent', sentAt: T + 5 * MIN })
+      .where(eq(alerts.userId, u.id));
+    await postponedWindow(T, T + 5 * MIN);
+    expect(await notices(u.id)).toHaveLength(1);
+  });
+
+  it('alerts the Episode again when it Airs at its new instant (FR-30)', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + HOUR);
+    await postponedWindow(T - 5 * MIN, T);
+    expect(await notices(u.id)).toHaveLength(1);
+    await detectWindow(T + 55 * MIN, T + HOUR + 5 * MIN);
+    const fresh = (await alertsOf(u.id)).filter(
+      (a) => a.kind === 'new_episode' && a.status === 'pending',
+    );
+    expect(fresh.map((a) => a.episodeIds)).toEqual([[ep]]);
   });
 
   it('groups a Show’s postponed Episodes in one notice, per Show', async () => {

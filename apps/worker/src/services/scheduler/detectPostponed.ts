@@ -18,10 +18,11 @@ const decode = (cursor: string | null) =>
  * Catalog refresh moved at least an hour later in
  * `[lastSuccessAt, passStartedAt)` (changes are stamped with the tick time,
  * as for `detectAired`), and that have not Aired yet, one pending notice per
- * User and Show, for each User who got a New Episode Alert for them, to be
- * delivered now or when the User's Quiet Hours end. A User is told of an
- * Episode's postponement once. Shows are walked in id order; the cursor is
- * the last Show handled.
+ * User and Show, for each User who was sent a New Episode Alert or an
+ * earlier notice for them, to be delivered now or when the User's Quiet
+ * Hours end. Each later postponement is told again; a redone unit creates
+ * nothing twice. The Episode is alerted again when it Airs. Shows are
+ * walked in id order; the cursor is the last Show handled.
  */
 export const detectPostponed: Step = {
   name: 'detectPostponed',
@@ -56,7 +57,7 @@ export const detectPostponed: Step = {
         }
         notice.episodeIds.push(row.episodeId);
       }
-      await queue.createAlerts('postponement', [...notices.values()]);
+      await queue.createAlerts('postponement', [...notices.values()], ctx.now);
       after = rows.at(-1)!.showId;
       ctx.progress(String(after));
     }

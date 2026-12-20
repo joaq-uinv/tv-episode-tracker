@@ -36,18 +36,21 @@ const IN_WINDOW = `
 export const POSTPONED_BY_MS = 60 * 60 * 1000;
 
 /**
- * A Catalog refresh in `[lo, hi)` (stamped like `IN_WINDOW`'s changes)
- * moved an Episode from a known instant, and its instant now is at least an
- * hour later than that one and has not come by `hi`. Never a Special, never
- * a row from no date. Comparing with the instant now, not the row's new
- * one, makes a postponement taken back within the window a correction.
+ * Episodes a Catalog refresh in `[lo, hi)` (stamped like `IN_WINDOW`'s
+ * changes) moved from a known instant, whose instant now is at least an hour
+ * later than that one and has not come by `hi`, with the latest such change.
+ * Never a Special, never a row from no date. Comparing with the instant now,
+ * not the row's new one, makes a postponement taken back a correction.
+ * Driven by the history's `detected_at` index, so a quiet tick reads nothing.
  */
 const POSTPONED = `
-  e.is_special = 0 and e.aired_at > ?2 and e.id in (
-    select h.episode_id from episode_air_history h
-    where h.detected_at >= ?1 and h.detected_at < ?2 and h.previous_aired_at is not null
-      and e.aired_at >= h.previous_aired_at + ${POSTPONED_BY_MS}
-  )`;
+  select e.id as episode_id, e.show_id, max(h.detected_at) as detected_at
+  from episode_air_history h
+  join episodes e on e.id = h.episode_id
+  where h.detected_at >= ?1 and h.detected_at < ?2 and h.previous_aired_at is not null
+    and e.is_special = 0 and e.aired_at > ?2
+    and e.aired_at >= h.previous_aired_at + ${POSTPONED_BY_MS}
+  group by e.id`;
 
 /** Alert kinds the queue creates and delivers so far. */
 export type QueuedKind = 'new_episode' | 'postponement';
@@ -155,33 +158,38 @@ export function alertQueueRepository(d1: D1Database) {
     /**
      * The next `limit` Shows, after Show id `after`, with Episodes postponed
      * in `[lo, hi)` (spec FR-34), with each User to notify about each one:
-     * Users who got a New Episode Alert for it, still have a Linked Chat,
-     * track the Show as Watching, have not Watched the Episode and were not
-     * notified of its postponement yet. A Show's Episodes are on one page.
+     * Users who were sent a New Episode Alert or a Postponement Notice for
+     * it, still have a Linked Chat, track the Show as Watching and have not
+     * Watched it, and have no notice for it pending or made since that
+     * change (a pending one shows the instant as it is when sent; one made
+     * since means this unit is being redone). A Show's Episodes are on one page.
      */
     async postponed(lo: number, hi: number, after: number, limit: number): Promise<PostponedRow[]> {
       const { results } = await d1
         .prepare(
-          `with moved as (
-             select distinct e.show_id from episodes e
-             where ${POSTPONED} and e.show_id > ?3
-             order by e.show_id limit ?4
+          `with postponed as (${POSTPONED}),
+           moved as (
+             select distinct show_id from postponed where show_id > ?3
+             order by show_id limit ?4
            )
-           select e.id as episodeId, e.show_id as showId, ae.user_id as userId,
+           select p.episode_id as episodeId, p.show_id as showId, t.user_id as userId,
              u.time_zone as timeZone, u.quiet_start as quietStart, u.quiet_end as quietEnd
            from moved m
-           join episodes e on e.show_id = m.show_id and ${POSTPONED}
-           left join alert_episodes ae on ae.episode_id = e.id and ae.kind = 'new_episode'
-             and exists (select 1 from alerts a where a.id = ae.alert_id and a.status = 'sent')
-             and exists (select 1 from telegram_links l where l.user_id = ae.user_id)
-             and exists (select 1 from tracked_shows t
-               where t.user_id = ae.user_id and t.show_id = e.show_id and t.status = 'watching')
+           join postponed p on p.show_id = m.show_id
+           left join tracked_shows t on t.show_id = p.show_id and t.status = 'watching'
+             and exists (select 1 from telegram_links l where l.user_id = t.user_id)
              and not exists (select 1 from watch_states w
-               where w.user_id = ae.user_id and w.episode_id = e.id and w.watched = 1)
-             and not exists (select 1 from alert_episodes p
-               where p.user_id = ae.user_id and p.episode_id = e.id and p.kind = 'postponement')
-           left join users u on u.id = ae.user_id
-           order by e.show_id, e.id`,
+               where w.user_id = t.user_id and w.episode_id = p.episode_id and w.watched = 1)
+             and exists (select 1 from alert_episodes ae join alerts a on a.id = ae.alert_id
+               where ae.user_id = t.user_id and ae.episode_id = p.episode_id
+                 and ae.kind in ('new_episode', 'postponement') and a.status = 'sent')
+             and not exists (select 1 from alert_episodes ae join alerts a on a.id = ae.alert_id
+               where ae.user_id = t.user_id and ae.episode_id = p.episode_id
+                 and ae.kind = 'postponement'
+                 and (a.status = 'pending' or a.created_at >= p.detected_at
+                   or a.sent_at >= p.detected_at))
+           left join users u on u.id = t.user_id
+           order by p.show_id, p.episode_id`,
         )
         .bind(lo, hi, after, limit)
         .all<PostponedRow>();
@@ -189,33 +197,52 @@ export function alertQueueRepository(d1: D1Database) {
     },
 
     /**
-     * Creates one pending alert of `kind` per entry, in one D1 batch (one
-     * transaction). An Episode the User was already alerted about (or told
-     * of its postponement) is left out by the unique index, and an alert
-     * left with no Episode is removed, so a redone unit creates nothing twice.
+     * Creates one pending alert of `kind` per entry, made at `now`, in one
+     * D1 batch (one transaction). A New Episode Alert leaves out Episodes
+     * the User was already alerted about (the unique index), and an alert
+     * left with no Episode is removed, so a redone unit creates nothing
+     * twice. A Postponement Notice also takes its Episodes out of the User's
+     * New Episode Alert, so each is alerted again when it Airs (FR-30).
      */
-    async createAlerts(kind: QueuedKind, alerts: NewAlert[]): Promise<void> {
+    async createAlerts(kind: QueuedKind, alerts: NewAlert[], now: number): Promise<void> {
       if (alerts.length === 0) return;
       await d1.batch(
-        alerts.flatMap((a) => [
-          d1
-            .prepare(`insert into alerts (user_id, kind, deliver_after) values (?1, ?3, ?2)`)
-            .bind(a.userId, a.deliverAfter, kind),
-          // The alert just inserted has the highest id: AUTOINCREMENT, and a D1 batch is
-          // one transaction with a single writer. Do not copy this outside a batch.
-          d1
-            .prepare(
-              `insert into alert_episodes (alert_id, user_id, episode_id, kind)
-               select (select max(id) from alerts), ?1, j.value, ?3
-               from json_each(?2) j where true
-               on conflict do nothing`,
-            )
-            .bind(a.userId, JSON.stringify(a.episodeIds), kind),
-          d1.prepare(
-            `delete from alerts where id = (select max(id) from alerts)
-             and not exists (select 1 from alert_episodes ae where ae.alert_id = alerts.id)`,
-          ),
-        ]),
+        alerts.flatMap((a) => {
+          const episodeIds = JSON.stringify(a.episodeIds);
+          const statements = [
+            d1
+              .prepare(
+                `insert into alerts (user_id, kind, deliver_after, created_at)
+                 values (?1, ?3, ?2, ?4)`,
+              )
+              .bind(a.userId, a.deliverAfter, kind, now),
+            // The alert just inserted has the highest id: AUTOINCREMENT, and a D1 batch is
+            // one transaction with a single writer. Do not copy this outside a batch.
+            d1
+              .prepare(
+                `insert into alert_episodes (alert_id, user_id, episode_id, kind)
+                 select (select max(id) from alerts), ?1, j.value, ?3
+                 from json_each(?2) j where true
+                 on conflict do nothing`,
+              )
+              .bind(a.userId, episodeIds, kind),
+            d1.prepare(
+              `delete from alerts where id = (select max(id) from alerts)
+               and not exists (select 1 from alert_episodes ae where ae.alert_id = alerts.id)`,
+            ),
+          ];
+          if (kind === 'postponement') {
+            statements.push(
+              d1
+                .prepare(
+                  `delete from alert_episodes where user_id = ?1 and kind = 'new_episode'
+                   and episode_id in (select value from json_each(?2))`,
+                )
+                .bind(a.userId, episodeIds),
+            );
+          }
+          return statements;
+        }),
       );
     },
 

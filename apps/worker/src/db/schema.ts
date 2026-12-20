@@ -321,10 +321,7 @@ export const alerts = sqliteTable(
   ],
 );
 
-/**
- * The Episodes an Alert covers; a New Episode Alert, and a Postponement
- * Notice, name each Episode once per User.
- */
+/** The Episodes an Alert covers; a New Episode Alert names each Episode once per User. */
 export const alertEpisodes = sqliteTable(
   'alert_episodes',
   {
@@ -341,10 +338,9 @@ export const alertEpisodes = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.alertId, t.episodeId] }),
-    // A User is alerted about an Episode, and told of its postponement, once each.
-    uniqueIndex('alert_episodes_once_unique')
+    uniqueIndex('alert_episodes_new_episode_unique')
       .on(t.userId, t.episodeId, t.kind)
-      .where(sql`kind in ('new_episode', 'postponement')`),
+      .where(sql`kind = 'new_episode'`),
     index('alert_episodes_episode_idx').on(t.episodeId),
     check('alert_episodes_kind_check', oneOf(t.kind, ALERT_KINDS)),
   ],

@@ -64,7 +64,7 @@ export const detectAired: Step = {
         }
         alert.episodeIds.push(row.episodeId);
       }
-      await queue.createAlerts('new_episode', [...alerts.values()]);
+      await queue.createAlerts('new_episode', [...alerts.values()], ctx.now);
       const last = rows.at(-1)!;
       after = { showId: last.showId, airedAt: last.airedAt };
       ctx.progress(encode(after));
