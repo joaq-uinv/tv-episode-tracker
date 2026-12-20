@@ -120,7 +120,10 @@ export function alertQueueRepository(d1: D1Database) {
      * The next `limit` Release Batches Aired in `(lo, hi]`, after `after` in
      * (Show id, instant) order, with each User to alert about each Episode:
      * Users with a Linked Chat who track the Show as Watching, have not
-     * Watched the Episode (FR-37) and were not alerted about it yet. A whole
+     * Watched the Episode (FR-37) and were not alerted about it yet. A
+     * Postponement Notice takes the Episode out of its New Episode Alert, to
+     * be alerted again at its new instant; a notice made at or after the
+     * instant it has now (a postponement undone) means it was alerted then. A whole
      * Batch is always on one page.
      */
     async airedBatches(
@@ -147,6 +150,9 @@ export function alertQueueRepository(d1: D1Database) {
                where w.user_id = t.user_id and w.episode_id = e.id and w.watched = 1)
              and not exists (select 1 from alert_episodes a
                where a.user_id = t.user_id and a.episode_id = e.id and a.kind = 'new_episode')
+             and not exists (select 1 from alert_episodes p join alerts pa on pa.id = p.alert_id
+               where p.user_id = t.user_id and p.episode_id = e.id and p.kind = 'postponement'
+                 and pa.created_at >= e.aired_at)
            left join users u on u.id = t.user_id
            order by e.show_id, e.aired_at, e.id`,
         )
@@ -160,9 +166,12 @@ export function alertQueueRepository(d1: D1Database) {
      * in `[lo, hi)` (spec FR-34), with each User to notify about each one:
      * Users who were sent a New Episode Alert or a Postponement Notice for
      * it, still have a Linked Chat, track the Show as Watching and have not
-     * Watched it, and have no notice for it pending or made since that
-     * change (a pending one shows the instant as it is when sent; one made
-     * since means this unit is being redone). A Show's Episodes are on one page.
+     * Watched it, and have no notice for it pending, made at or after that
+     * change (this unit is being redone) or sent after it (a pending one, and
+     * one sent later, show the instant as it is when sent; one sent in the
+     * change's own tick went out before the refresh, which runs last). An
+     * alert closed without a message does not count as sent. A Show's
+     * Episodes are on one page.
      */
     async postponed(lo: number, hi: number, after: number, limit: number): Promise<PostponedRow[]> {
       const { results } = await d1
@@ -182,12 +191,13 @@ export function alertQueueRepository(d1: D1Database) {
                where w.user_id = t.user_id and w.episode_id = p.episode_id and w.watched = 1)
              and exists (select 1 from alert_episodes ae join alerts a on a.id = ae.alert_id
                where ae.user_id = t.user_id and ae.episode_id = p.episode_id
-                 and ae.kind in ('new_episode', 'postponement') and a.status = 'sent')
+                 and ae.kind in ('new_episode', 'postponement') and a.status = 'sent'
+                 and a.external_message_id is not null)
              and not exists (select 1 from alert_episodes ae join alerts a on a.id = ae.alert_id
                where ae.user_id = t.user_id and ae.episode_id = p.episode_id
                  and ae.kind = 'postponement'
                  and (a.status = 'pending' or a.created_at >= p.detected_at
-                   or a.sent_at >= p.detected_at))
+                   or a.sent_at > p.detected_at))
            left join users u on u.id = t.user_id
            order by p.show_id, p.episode_id`,
         )

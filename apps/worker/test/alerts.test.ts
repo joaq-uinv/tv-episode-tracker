@@ -968,7 +968,13 @@ describe('Postponement Notices (FR-34)', () => {
   async function sentAlert(userId: string, eps: number[]) {
     const [row] = await db
       .insert(alerts)
-      .values({ userId, kind: 'new_episode', deliverAfter: T - DAY, status: 'sent' })
+      .values({
+        userId,
+        kind: 'new_episode',
+        deliverAfter: T - DAY,
+        status: 'sent',
+        externalMessageId: 1,
+      })
       .returning({ id: alerts.id });
     await db.insert(alertEpisodes).values(
       eps.map((episodeId) => ({
@@ -1097,7 +1103,7 @@ describe('Postponement Notices (FR-34)', () => {
     expect(await notices(u.id)).toHaveLength(1);
     await db
       .update(alerts)
-      .set({ status: 'sent', sentAt: T + 6 * MIN })
+      .set({ status: 'sent', sentAt: T + 6 * MIN, externalMessageId: 2 })
       .where(eq(alerts.userId, u.id));
     // Moved again after it was sent: told again.
     await move(ep, T + 2 * DAY, T + 3 * DAY, T + 9 * MIN);
@@ -1115,10 +1121,44 @@ describe('Postponement Notices (FR-34)', () => {
     await move(ep, T + DAY, T + 2 * DAY, T + 4 * MIN);
     await db
       .update(alerts)
-      .set({ status: 'sent', sentAt: T + 5 * MIN })
+      .set({ status: 'sent', sentAt: T + 5 * MIN, externalMessageId: 2 })
       .where(eq(alerts.userId, u.id));
     await postponedWindow(T, T + 5 * MIN);
     expect(await notices(u.id)).toHaveLength(1);
+  });
+
+  it('tells a move stamped in the tick the earlier notice was sent in', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Sent at T+5 by deliverAlerts, then moved again by the refresh later in that tick.
+    await db
+      .update(alerts)
+      .set({ status: 'sent', sentAt: T + 5 * MIN, externalMessageId: 2 })
+      .where(eq(alerts.userId, u.id));
+    await move(ep, T + DAY, T + 2 * DAY, T + 5 * MIN);
+    await postponedWindow(T + 5 * MIN, T + 10 * MIN);
+    expect(await notices(u.id)).toHaveLength(2);
+  });
+
+  it('does not count an alert closed without a message as alerted', async () => {
+    const { u, ep } = await alerted();
+    await db.update(alerts).set({ externalMessageId: null }).where(eq(alerts.userId, u.id));
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    expect(await notices(u.id)).toEqual([]);
+  });
+
+  it('does not alert again when a postponement is undone', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Back to its first instant, already past: it was alerted then.
+    await move(ep, T + DAY, T - HOUR, T + 4 * MIN);
+    await detectWindow(T, T + 5 * MIN);
+    expect(
+      (await alertsOf(u.id)).filter((a) => a.status === 'pending' && a.kind === 'new_episode'),
+    ).toEqual([]);
   });
 
   it('alerts the Episode again when it Airs at its new instant (FR-30)', async () => {
