@@ -75,7 +75,7 @@ afterEach(() => {
 
 describe('catalogRefresh step', () => {
   it('is registered before housekeeping, as architecture §8 orders them', () => {
-    expect(STEPS.indexOf(catalogRefresh)).toBe(STEPS.indexOf(housekeeping) - 1);
+    expect(STEPS.indexOf(catalogRefresh)).toBeLessThan(STEPS.indexOf(housekeeping));
   });
 
   it('refreshes tracked Shows TVmaze lists as updated, and records changed air times', async () => {

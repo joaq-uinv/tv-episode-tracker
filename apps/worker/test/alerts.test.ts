@@ -28,6 +28,7 @@ import { detectPostponed } from '../src/services/scheduler/detectPostponed';
 import { runTick, type Step, type TickOptions } from '../src/services/scheduler/dispatcher';
 import { housekeeping } from '../src/services/scheduler/housekeeping';
 import { STEPS } from '../src/services/scheduler/steps';
+import { weeklyDigest } from '../src/services/scheduler/weeklyDigest';
 import { fakeTelegram } from './telegram';
 
 const db = createDb(env.DB);
@@ -137,7 +138,9 @@ beforeEach(async () => {
   T = base;
   await db
     .delete(jobState)
-    .where(inArray(jobState.job, ['detectAired', 'detectPostponed', 'deliverAlerts']));
+    .where(
+      inArray(jobState.job, ['detectAired', 'detectPostponed', 'deliverAlerts', 'weeklyDigest']),
+    );
   // Alerts of earlier tests would be due: start from none.
   await db.delete(alertEpisodes);
   await db.delete(alerts);
@@ -154,6 +157,7 @@ describe('alert steps', () => {
       detectAired,
       detectPostponed,
       catalogRefresh,
+      weeklyDigest,
       housekeeping,
     ]);
   });
@@ -904,24 +908,6 @@ describe('deliverAlerts', () => {
     expect(sends(tg)).toHaveLength(MAX_SENDS_PER_TICK + 3);
   });
 
-  it('sends no digest alerts yet: they come with the Weekly Digest', async () => {
-    const tg = fakeTelegram();
-    const u = await user();
-    const s = await show();
-    await track(u.id, s);
-    const ep = await episode(s, T - HOUR);
-    const [row] = await db
-      .insert(alerts)
-      .values({ userId: u.id, kind: 'digest', deliverAfter: T })
-      .returning({ id: alerts.id });
-    await db
-      .insert(alertEpisodes)
-      .values({ alertId: row!.id, userId: u.id, episodeId: ep, kind: 'digest' });
-    await deliver(T);
-    expect(sends(tg)).toHaveLength(0);
-    expect((await alertRow(row!.id)).status).toBe('pending');
-  });
-
   it('sends nothing while the bot is not configured', async () => {
     const tg = fakeTelegram();
     const u = await user();
@@ -1383,6 +1369,163 @@ describe('Postponement Notices (FR-34)', () => {
         expect.stringContaining('se pospuso') as string,
       ]);
       expect(await notices(u.id)).toMatchObject([{ status: 'sent' }]);
+    });
+  });
+});
+
+describe('Weekly Digest (FR-35)', () => {
+  /** The first Monday 09:00 in Buenos Aires (12:00 UTC) after T. */
+  function nextMonday() {
+    const d = new Date(T);
+    const days = (8 - d.getUTCDay()) % 7 || 7;
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + days, 12);
+  }
+  const digestRun = (now: number) => tick(now, [weeklyDigest]);
+  const digests = async (userId: string) =>
+    (await alertsOf(userId)).filter((a) => a.kind === 'digest');
+
+  it('creates one Digest from Monday 09:00 for Users who want it and have a Linked Chat', async () => {
+    const monday = nextMonday();
+    const u = await user();
+    const off = await user();
+    await db.update(users).set({ digestEnabled: false }).where(eq(users.id, off.id));
+    const unlinked = await user({ linked: false });
+    await digestRun(monday - MIN);
+    expect(await digests(u.id)).toEqual([]);
+    expect(await digestRun(monday)).toMatchObject({ ran: ['weeklyDigest'], failed: [] });
+    expect(await digests(u.id)).toMatchObject([
+      { status: 'pending', deliverAfter: monday, createdAt: monday },
+    ]);
+    expect(await digests(off.id)).toEqual([]);
+    expect(await digests(unlinked.id)).toEqual([]);
+    // Redone, or later that day: still one.
+    await digestRun(monday);
+    await digestRun(monday + 5 * HOUR);
+    expect(await digests(u.id)).toHaveLength(1);
+    // Next week: another.
+    await digestRun(monday + 7 * DAY);
+    expect(await digests(u.id)).toHaveLength(2);
+  });
+
+  it('skips a week whose Monday was missed, and reads nothing outside Sunday–Tuesday', async () => {
+    const monday = nextMonday();
+    const u = await user();
+    await digestRun(monday - 7 * DAY + DAY);
+    expect(await digests(u.id)).toEqual([]);
+    const wednesday = await digestRun(monday + 2 * DAY);
+    expect(wednesday).toMatchObject({ ran: ['weeklyDigest'], failed: [] });
+    // Only the dispatcher's own queries, as for a step that does nothing.
+    const noop: Step = {
+      name: 'weeklyDigest',
+      everyMs: 0,
+      unitCost: { fetches: 0, queries: 1 },
+      run: () => Promise.resolve({ cursor: null }),
+    };
+    expect(wednesday.used.queries).toBe((await tick(monday + 2 * DAY, [noop])).used.queries);
+    expect(await digests(u.id)).toEqual([]);
+  });
+
+  it('follows each User’s time zone and Quiet Hours', async () => {
+    const monday = nextMonday();
+    const tokyo = await user();
+    await db.update(users).set({ timeZone: 'Asia/Tokyo' }).where(eq(users.id, tokyo.id));
+    const late = await user({ quiet: ['08:00', '10:00'] });
+    // Monday 09:00 in Tokyo is 00:00 UTC.
+    await digestRun(monday - 12 * HOUR);
+    expect(await digests(tokyo.id)).toMatchObject([{ deliverAfter: monday - 12 * HOUR }]);
+    expect(await digests(late.id)).toEqual([]);
+    await digestRun(monday);
+    expect(await digests(late.id)).toMatchObject([{ deliverAfter: monday + HOUR }]);
+  });
+
+  it('pages Users across ticks when the budget runs out', async () => {
+    const monday = nextMonday();
+    const ids: string[] = [];
+    for (let i = 0; i < 55; i++) ids.push((await user()).id);
+    await tick(monday, [weeklyDigest], { limits: { fetches: 40, queries: 6 } });
+    await tick(monday + 5 * MIN, [weeklyDigest]);
+    for (const id of ids) expect(await digests(id)).toHaveLength(1);
+  });
+
+  describe('delivery', () => {
+    const sends = (tg: ReturnType<typeof fakeTelegram>) =>
+      tg.calls.filter((c) => c.method === 'sendMessage');
+    async function digest(userId: string) {
+      const [row] = await db
+        .insert(alerts)
+        .values({ userId, kind: 'digest', deliverAfter: T })
+        .returning({ id: alerts.id });
+      return row!.id;
+    }
+
+    it('lists the next 7 days of Watching shows by day, with no buttons', async () => {
+      const tg = fakeTelegram();
+      const u = await user();
+      const faro = await show('El Faro');
+      const norte = await show('Ciudad Norte');
+      const paused = await show('Pausada');
+      await track(u.id, faro);
+      await track(u.id, norte);
+      await db.insert(trackedShows).values({ userId: u.id, showId: paused, status: 'paused' });
+      await episode(faro, T + 11 * HOUR, { season: 2, number: 6 }); // today 23:00
+      await episode(norte, T + DAY, { season: 1, number: 3 }); // tomorrow 12:00
+      await episode(faro, T + DAY + HOUR, { special: true });
+      await episode(paused, T + DAY);
+      await episode(faro, T - HOUR); // Aired
+      await episode(faro, T + 8 * DAY); // too far
+      const id = await digest(u.id);
+      await tick(T, [deliverAlerts]);
+      const [call] = sends(tg);
+      expect(call?.body.chat_id).toBe(u.chatId);
+      expect(call?.body.text).toBe(
+        [
+          '🗓️ Esta semana en tus series:',
+          '',
+          'Hoy:',
+          '   23:00 · El Faro S02E06',
+          '',
+          'Mañana:',
+          '   12:00 · Ciudad Norte S01E03',
+        ].join('\n'),
+      );
+      expect(call?.body.reply_markup).toBeUndefined();
+      expect((await alertsOf(u.id)).find((a) => a.id === id)).toMatchObject({ status: 'sent' });
+    });
+
+    it('lists at most 20 Episodes, then says how many more', async () => {
+      const tg = fakeTelegram();
+      const u = await user();
+      const s = await show('Diaria');
+      await track(u.id, s);
+      for (let n = 1; n <= 23; n++) await episode(s, T + n * HOUR, { number: n });
+      await digest(u.id);
+      await tick(T, [deliverAlerts]);
+      const text = String(sends(tg)[0]?.body.text);
+      expect(text.split('\n').filter((l) => l.startsWith('   '))).toHaveLength(20);
+      expect(text.endsWith('\n\n+3 capítulos más en la app.')).toBe(true);
+    });
+
+    it('sends nothing when nothing airs, or the User turned it off since', async () => {
+      const tg = fakeTelegram();
+      const u = await user();
+      const empty = await digest(u.id);
+      const v = await user();
+      const s = await show();
+      await track(v.id, s);
+      await episode(s, T + HOUR);
+      await db.update(users).set({ digestEnabled: false }).where(eq(users.id, v.id));
+      const off = await digest(v.id);
+      await tick(T, [deliverAlerts]);
+      expect(sends(tg)).toHaveLength(0);
+      for (const [userId, id] of [
+        [u.id, empty],
+        [v.id, off],
+      ] as const) {
+        expect((await alertsOf(userId)).find((a) => a.id === id)).toMatchObject({
+          status: 'sent',
+          externalMessageId: null,
+        });
+      }
     });
   });
 });

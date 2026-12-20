@@ -24,7 +24,7 @@ const MINTER = {
  */
 const SCHEDULER_ONLY = {
   regex:
-    '(^|/)(housekeeping|catalogRefresh|alertQueue|detectAired|detectPostponed|deliverAlerts)(\\.[jt]s)?$',
+    '(^|/)(housekeeping|catalogRefresh|alertQueue|detectAired|detectPostponed|deliverAlerts|weeklyDigest)(\\.[jt]s)?$',
   message: 'Only the scheduler may query across Users (architecture §5).',
 };
 
@@ -86,7 +86,7 @@ export default tseslint.config(
         },
         {
           selector:
-            'ImportExpression[source.value=/housekeeping|catalogRefresh|alertQueue|detectAired|detectPostponed|deliverAlerts/]',
+            'ImportExpression[source.value=/housekeeping|catalogRefresh|alertQueue|detectAired|detectPostponed|deliverAlerts|weeklyDigest/]',
           message: SCHEDULER_ONLY.message,
         },
       ],

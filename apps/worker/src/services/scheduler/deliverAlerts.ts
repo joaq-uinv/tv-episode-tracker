@@ -2,9 +2,11 @@ import { deliverAfter } from '@tet/shared';
 import { telegramClient, TelegramError, type InlineKeyboard } from '../../providers/telegram';
 import { alertQueueRepository, type AlertEpisode } from '../../repositories/alertQueue';
 import { telegramConfigured } from '../../security/telegram';
-import { newEpisodeAlert, postponementNotice } from '../bot/alerts';
+import { DIGEST_LINES_MAX, newEpisodeAlert, postponementNotice, weeklyDigest } from '../bot/alerts';
 import { budgetCut, type Step } from './dispatcher';
 
+/** A Weekly Digest lists the next 7 days (FR-35). */
+const DIGEST_DAYS_MS = 7 * 24 * 60 * 60_000;
 /** Due alerts read per query. */
 const PAGE = 20;
 /** Messages sent per tick: Telegram allows about 30 a second overall (architecture §11). */
@@ -21,15 +23,18 @@ const MAX_RETRIES_IN_A_ROW = 2;
 const RETRY_BASE_MS = 5 * 60_000;
 const RETRY_MAX_MS = 60 * 60_000;
 
-/** One alert: its message, then the queries taking out moved Episodes and recording the outcome. */
+/**
+ * One alert: its message, then the queries taking out moved Episodes (or
+ * reading a Digest's Episodes) and recording the outcome.
+ */
 const SEND_COST = { fetches: 1, queries: 2 };
 /** A page: the due alerts and their Episodes. */
 const PAGE_COST = { fetches: 0, queries: 2 };
 const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEND_COST.queries };
 
 /**
- * Sends due New Episode Alerts and Postponement Notices (spec FR-30–FR-34,
- * architecture §7, §8), oldest first:
+ * Sends due New Episode Alerts, Postponement Notices and Weekly Digests
+ * (spec FR-30–FR-35, architecture §7, §8), oldest first:
  * each alert is one message to its own User's Linked Chat, then it is marked
  * `sent` with the message id. A crash between the two resends it once
  * (at-least-once). An Episode Watched, or a Show no longer Watching, since
@@ -39,7 +44,9 @@ const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEN
  * of a User with no Linked Chat wait for one (an Episode that Airs while a
  * User has none gets no alert: detection needs a Linked Chat). A
  * Postponement Notice leaves out Episodes that have Aired since; one left
- * with nothing is marked sent without a message.
+ * with nothing is marked sent without a message. A Weekly Digest reads its
+ * Episodes when it is sent; with none, or turned off since, it is marked
+ * sent without a message.
  *
  * Outcomes of a send:
  * - Telegram refuses this chat (403, or a 400 saying the chat is gone): the
@@ -95,7 +102,24 @@ export const deliverAlerts: Step = {
         if ((perChat.get(alert.chatId) ?? 0) >= MAX_SENDS_PER_CHAT) continue;
         const all = byAlert.get(alert.id) ?? [];
         let build: () => Promise<{ text: string; keyboard?: InlineKeyboard }>;
-        if (alert.kind === 'postponement') {
+        if (alert.kind === 'digest') {
+          const episodes = alert.digestEnabled
+            ? await queue.digestEpisodes(
+                alert.userId,
+                ctx.now,
+                ctx.now + DIGEST_DAYS_MS,
+                DIGEST_LINES_MAX,
+              )
+            : [];
+          // Turned off since, or nothing airs this week: no message.
+          if (episodes.length === 0) {
+            await queue.finish(alert.id, 'sent', ctx.now, null);
+            handled(alert.id);
+            continue;
+          }
+          build = () =>
+            Promise.resolve(weeklyDigest(episodes, episodes[0]!.total, alert.timeZone, ctx.now));
+        } else if (alert.kind === 'postponement') {
           // Aired meanwhile (held by Quiet Hours): nothing left to tell.
           const later = all.filter((e) => e.airedAt === null || e.airedAt > ctx.now);
           if (later.length === 0) {
