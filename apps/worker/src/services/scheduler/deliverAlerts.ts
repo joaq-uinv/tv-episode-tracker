@@ -1,8 +1,8 @@
 import { deliverAfter } from '@tet/shared';
-import { telegramClient, TelegramError } from '../../providers/telegram';
+import { telegramClient, TelegramError, type InlineKeyboard } from '../../providers/telegram';
 import { alertQueueRepository, type AlertEpisode } from '../../repositories/alertQueue';
 import { telegramConfigured } from '../../security/telegram';
-import { newEpisodeAlert } from '../bot/alerts';
+import { newEpisodeAlert, postponementNotice } from '../bot/alerts';
 import { budgetCut, type Step } from './dispatcher';
 
 /** Due alerts read per query. */
@@ -28,7 +28,8 @@ const PAGE_COST = { fetches: 0, queries: 2 };
 const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEND_COST.queries };
 
 /**
- * Sends due alerts (spec FR-30–FR-33, architecture §7, §8), oldest first:
+ * Sends due New Episode Alerts and Postponement Notices (spec FR-30–FR-34,
+ * architecture §7, §8), oldest first:
  * each alert is one message to its own User's Linked Chat, then it is marked
  * `sent` with the message id. A crash between the two resends it once
  * (at-least-once). An Episode Watched, or a Show no longer Watching, since
@@ -36,7 +37,9 @@ const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEN
  * sent without a message. An Episode a refresh moved back to the future, or
  * to no date, is taken out of the alert, to be alerted when it Airs. Alerts
  * of a User with no Linked Chat wait for one (an Episode that Airs while a
- * User has none gets no alert: detection needs a Linked Chat).
+ * User has none gets no alert: detection needs a Linked Chat). A
+ * Postponement Notice leaves out Episodes that have Aired since; one left
+ * with nothing is marked sent without a message.
  *
  * Outcomes of a send:
  * - Telegram refuses this chat (403, or a 400 saying the chat is gone): the
@@ -91,29 +94,36 @@ export const deliverAlerts: Step = {
         if (sends >= MAX_SENDS_PER_TICK || !ctx.budget.has(SEND_COST)) return { cursor: last };
         if ((perChat.get(alert.chatId) ?? 0) >= MAX_SENDS_PER_CHAT) continue;
         const all = byAlert.get(alert.id) ?? [];
-        const isAired = (e: AlertEpisode): e is AlertEpisode & { airedAt: number } =>
-          e.airedAt !== null && e.airedAt <= ctx.now;
-        const aired = all.filter(isAired);
-        const moved = all.filter((e) => !isAired(e)).map((e) => e.id);
-        // Moved back to the future (or to no date) since: alerted again when they Air.
-        if (moved.length > 0) await queue.release(alert.id, moved);
-        if (aired.length === 0) {
-          await queue.finish(alert.id, 'sent', ctx.now, null);
-          handled(alert.id);
-          continue;
+        let build: () => Promise<{ text: string; keyboard?: InlineKeyboard }>;
+        if (alert.kind === 'postponement') {
+          // Aired meanwhile (held by Quiet Hours): nothing left to tell.
+          const later = all.filter((e) => e.airedAt === null || e.airedAt > ctx.now);
+          if (later.length === 0) {
+            await queue.finish(alert.id, 'sent', ctx.now, null);
+            handled(alert.id);
+            continue;
+          }
+          build = () => Promise.resolve(postponementNotice(later, alert.timeZone, ctx.now));
+        } else {
+          const isAired = (e: AlertEpisode): e is AlertEpisode & { airedAt: number } =>
+            e.airedAt !== null && e.airedAt <= ctx.now;
+          const aired = all.filter(isAired);
+          const moved = all.filter((e) => !isAired(e)).map((e) => e.id);
+          // Moved back to the future (or to no date) since: alerted again when they Air.
+          if (moved.length > 0) await queue.release(alert.id, moved);
+          if (aired.length === 0) {
+            await queue.finish(alert.id, 'sent', ctx.now, null);
+            handled(alert.id);
+            continue;
+          }
+          build = () =>
+            newEpisodeAlert(alert.id, aired, alert.chatId, secret, alert.timeZone, ctx.now);
         }
         sends++;
         perChat.set(alert.chatId, (perChat.get(alert.chatId) ?? 0) + 1);
         let messageId: number | null;
         try {
-          const message = await newEpisodeAlert(
-            alert.id,
-            aired,
-            alert.chatId,
-            secret,
-            alert.timeZone,
-            ctx.now,
-          );
+          const message = await build();
           messageId = await telegram.sendMessage(alert.chatId, message.text, message.keyboard);
           retriesInARow = 0;
         } catch (error) {

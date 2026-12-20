@@ -80,6 +80,50 @@ export function upToTarget<
     .at(-1);
 }
 
+/** An Episode as a Postponement Notice shows it: its new instant, or none. */
+export type PostponedEpisodeView = Omit<AlertEpisodeView, 'airedAt'> & { airedAt: number | null };
+
+/** Episode lines listed in a Postponement Notice of several Episodes. */
+export const POSTPONED_LINES_MAX = 10;
+
+/**
+ * A Postponement Notice (spec FR-34, design §4): `⏰ El Faro S02E06 se
+ * pospuso para el jueves 18/12 23:00.`, or one line per Episode when a
+ * refresh postponed several of a Show's. No buttons.
+ */
+export function postponementNotice(
+  episodes: PostponedEpisodeView[],
+  timeZone: string,
+  now: number,
+): { text: string } {
+  const first = episodes[0]!;
+  const show = clip(first.showName, 60);
+  const tz = zone(timeZone);
+  const when = (ep: PostponedEpisodeView) => {
+    if (ep.airedAt === null) return null;
+    const { key, time } = airDay({ airedAt: ep.airedAt, airPrecision: ep.airPrecision }, tz);
+    const day = dayLabel(key, now, tz);
+    return { day, time };
+  };
+  if (episodes.length === 1) {
+    const w = when(first);
+    const to = !w
+      ? 'sin fecha'
+      : `para ${w.day === 'Hoy' || w.day === 'Mañana' ? w.day.toLowerCase() : `el ${w.day.toLowerCase()}`}${w.time ? ` ${w.time}` : ''}`;
+    return { text: `⏰ ${show} ${episodeCode(first)} se pospuso ${to}.` };
+  }
+  const lines = [`⏰ ${show}: se pospusieron ${episodes.length} capítulos`, ''];
+  for (const ep of episodes.slice(0, POSTPONED_LINES_MAX)) {
+    const w = when(ep);
+    const to = w ? `${w.day.toLowerCase()}${w.time ? ` ${w.time}` : ''}` : 'sin fecha';
+    lines.push(`${episodeCode(ep)} → ${to}`);
+  }
+  if (episodes.length > POSTPONED_LINES_MAX) {
+    lines.push(`+${episodes.length - POSTPONED_LINES_MAX} más`);
+  }
+  return { text: lines.join('\n') };
+}
+
 /** The User's time zone, or UTC if this runtime does not know it. */
 function zone(timeZone: string): string {
   try {

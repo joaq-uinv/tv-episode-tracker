@@ -23,7 +23,8 @@ const MINTER = {
  * (`./housekeeping` in a repositories barrel) is caught.
  */
 const SCHEDULER_ONLY = {
-  regex: '(^|/)(housekeeping|catalogRefresh|alertQueue|detectAired|deliverAlerts)(\\.[jt]s)?$',
+  regex:
+    '(^|/)(housekeeping|catalogRefresh|alertQueue|detectAired|detectPostponed|deliverAlerts)(\\.[jt]s)?$',
   message: 'Only the scheduler may query across Users (architecture §5).',
 };
 
@@ -85,7 +86,7 @@ export default tseslint.config(
         },
         {
           selector:
-            'ImportExpression[source.value=/housekeeping|catalogRefresh|alertQueue|detectAired|deliverAlerts/]',
+            'ImportExpression[source.value=/housekeeping|catalogRefresh|alertQueue|detectAired|detectPostponed|deliverAlerts/]',
           message: SCHEDULER_ONLY.message,
         },
       ],

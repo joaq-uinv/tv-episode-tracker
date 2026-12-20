@@ -1,0 +1,2 @@
+DROP INDEX `alert_episodes_new_episode_unique`;--> statement-breakpoint
+CREATE UNIQUE INDEX `alert_episodes_once_unique` ON `alert_episodes` (`user_id`,`episode_id`,`kind`) WHERE kind in ('new_episode', 'postponement');
