@@ -5,8 +5,11 @@ import { telegramConfigured } from '../../security/telegram';
 import { DIGEST_LINES_MAX, newEpisodeAlert, postponementNotice, weeklyDigest } from '../bot/alerts';
 import { budgetCut, type Step } from './dispatcher';
 
-/** A Weekly Digest older than this is not sent. */
-const DIGEST_STALE_MS = 24 * 60 * 60_000;
+/**
+ * A Weekly Digest still unsent this long after it was made (the User had no
+ * Linked Chat meanwhile) is closed without a message: next week's replaces it.
+ */
+const DIGEST_STALE_MS = 6 * 24 * 60 * 60_000;
 /** A Weekly Digest lists the next 7 days (FR-35). */
 const DIGEST_DAYS_MS = 7 * 24 * 60 * 60_000;
 /** Due alerts read per query. */
@@ -47,8 +50,9 @@ const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEN
  * User has none gets no alert: detection needs a Linked Chat). A
  * Postponement Notice leaves out Episodes that have Aired since; one left
  * with nothing is marked sent without a message. A Weekly Digest reads its
- * Episodes when it is sent; with none, turned off since, or made over a
- * day ago, it is marked sent without a message.
+ * Episodes when it is sent (a late one still lists the next 7 days); with
+ * none, turned off since, or made 6 days ago or more, it is marked sent
+ * without a message.
  *
  * Outcomes of a send:
  * - Telegram refuses this chat (403, or a 400 saying the chat is gone): the
@@ -105,7 +109,7 @@ export const deliverAlerts: Step = {
         const all = byAlert.get(alert.id) ?? [];
         let build: () => Promise<{ text: string; keyboard?: InlineKeyboard }>;
         if (alert.kind === 'digest') {
-          // A Digest is for its week: one that waited a day (no Linked Chat, retries) is dropped.
+          // A Digest is for its week: one that waited until the next week's is near is closed.
           const current = alert.createdAt > ctx.now - DIGEST_STALE_MS;
           const episodes =
             alert.digestEnabled && current

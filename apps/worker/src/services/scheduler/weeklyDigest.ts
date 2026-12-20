@@ -17,7 +17,7 @@ const UNIT = { fetches: 0, queries: 2 };
  * User's time zone, for a day, one pending `digest` alert for each User who
  * wants it and has a Linked Chat, to be delivered now or when their Quiet
  * Hours end. Its Episodes are read when it is sent. A User has one Digest a
- * week: none is made, and the User is not read, if one was made in the last
+ * week: none is made, and the User is skipped after one index probe, if one was made in the last
  * three days (see `DIGEST_DEDUPE_MS`). Users are walked in id order; the
  * cursor is the last User handled. Outside Sunday 19:00 – Tuesday 21:00 UTC
  * no zone is in its window, and nothing is read.

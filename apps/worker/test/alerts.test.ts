@@ -1518,14 +1518,14 @@ describe('Weekly Digest (FR-35)', () => {
       expect(text.endsWith('\n\n+3 capítulos más en la app.')).toBe(true);
     });
 
-    it('drops a Digest that waited over a day, e.g. for a Linked Chat', async () => {
+    it('closes a Digest that waited 6 days, e.g. for a Linked Chat, and sends a late one', async () => {
       const tg = fakeTelegram();
       const u = await user();
       const s = await show();
       await track(u.id, s);
       await episode(s, T + HOUR);
-      const stale = await digest(u.id, T - DAY);
-      const fresh = await digest(u.id, T - DAY + MIN);
+      const stale = await digest(u.id, T - 6 * DAY);
+      const fresh = await digest(u.id, T - 6 * DAY + MIN);
       await tick(T, [deliverAlerts]);
       expect(sends(tg)).toHaveLength(1);
       expect((await alertsOf(u.id)).find((a) => a.id === stale)).toMatchObject({

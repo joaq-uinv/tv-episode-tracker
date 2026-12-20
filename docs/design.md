@@ -104,7 +104,7 @@ After tapping ✅, the message is edited: `✅ Visto · S02E05` + `[↩️ Desma
 
 Postponement Notice: `⏰ El Faro S02E06 se pospuso para el jueves 18/12 23:00.` ("para hoy 23:00", "para mañana 23:00", or "sin fecha" if it lost its date before the notice went out), no buttons. When the Episode Airs at its new instant it is alerted again. Several Episodes of a Show postponed at once share one notice: `⏰ Ciudad Norte: se pospusieron 3 capítulos`, then one line each (`S02E01 → jueves 18/12 23:00`, up to 10, then "+N más"). A move under an hour is a correction and is not announced.
 
-Weekly Digest (Monday 09:00, User's time zone): `🗓️ Esta semana en tus series:`, then the next 7 days grouped by day as in `/upcoming` (`Hoy:` / `   23:00 · El Faro S02E06`), at most 20 lines, then "+N capítulos más en la app."; no buttons. Nothing is sent in a week when nothing airs.
+Weekly Digest (Monday 09:00, User's time zone): `🗓️ Esta semana en tus series:`, then the next 7 days grouped by day as in `/upcoming` (`Hoy:` / `   23:00 · El Faro S02E06`), at most 20 Episodes, then "+N capítulos más en la app."; no buttons. Nothing is sent in a week when nothing airs.
 
 `/next`: one line per Watching show with its Next Episode and a ✅ button. `/search <título>`: up to 5 results, each with [➕ Viendo] [⭐ Quiero ver]. `/shows`: status filter buttons → paginated list (8 per page) → tapping a Show opens it (Show Status buttons and one button per season) → a season page (10 Episodes per page), each Episode a button showing ✅ or ◻️ that toggles it. `/backlog`: up to 12 Shows, 3 Episodes each with the Show's count. `/upcoming`: the next 14 days by day, up to 25 lines. Longer lists end with "+N más en la app".
 
