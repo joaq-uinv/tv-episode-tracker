@@ -102,7 +102,7 @@ Until the "Pendientes de la serie" item of plan 1e, a single-Episode alert shows
 
 After tapping ✅, the message is edited: `✅ Visto · S02E05` + `[↩️ Desmarcar]`.
 
-Postponement Notice: `⏰ El Faro S02E06 se pospuso al jueves 18/12 23:00.`
+Postponement Notice: `⏰ El Faro S02E06 se pospuso para el jueves 18/12 23:00.` ("para hoy 23:00", "para mañana 23:00", or "sin fecha" if it lost its date before the notice went out), no buttons. When the Episode Airs at its new instant it is alerted again. Several Episodes of a Show postponed at once share one notice: `⏰ Ciudad Norte: se pospusieron 3 capítulos`, then one line each (`S02E01 → jueves 18/12 23:00`, up to 10, then "+N más"). A move under an hour is a correction and is not announced.
 
 Weekly Digest (Monday 09:00): list grouped by day, max 20 lines, "+N más en la app".
 

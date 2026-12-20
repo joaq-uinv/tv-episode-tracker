@@ -24,6 +24,7 @@ import {
   MAX_SENDS_PER_TICK,
 } from '../src/services/scheduler/deliverAlerts';
 import { detectAired, FIRST_WINDOW_MS } from '../src/services/scheduler/detectAired';
+import { detectPostponed } from '../src/services/scheduler/detectPostponed';
 import { runTick, type Step, type TickOptions } from '../src/services/scheduler/dispatcher';
 import { housekeeping } from '../src/services/scheduler/housekeeping';
 import { STEPS } from '../src/services/scheduler/steps';
@@ -134,7 +135,9 @@ async function detectWindow(last: number, now: number) {
 beforeEach(async () => {
   base += 30 * DAY;
   T = base;
-  await db.delete(jobState).where(inArray(jobState.job, ['detectAired', 'deliverAlerts']));
+  await db
+    .delete(jobState)
+    .where(inArray(jobState.job, ['detectAired', 'detectPostponed', 'deliverAlerts']));
   // Alerts of earlier tests would be due: start from none.
   await db.delete(alertEpisodes);
   await db.delete(alerts);
@@ -145,8 +148,14 @@ afterEach(() => {
 });
 
 describe('alert steps', () => {
-  it('run first, deliverAlerts then detectAired, as architecture §8 orders them', () => {
-    expect(STEPS).toEqual([deliverAlerts, detectAired, catalogRefresh, housekeeping]);
+  it('run first, deliverAlerts, detectAired then detectPostponed, as architecture §8 orders them', () => {
+    expect(STEPS).toEqual([
+      deliverAlerts,
+      detectAired,
+      detectPostponed,
+      catalogRefresh,
+      housekeeping,
+    ]);
   });
 });
 
@@ -895,7 +904,7 @@ describe('deliverAlerts', () => {
     expect(sends(tg)).toHaveLength(MAX_SENDS_PER_TICK + 3);
   });
 
-  it('sends only New Episode Alerts: other kinds come with their own items', async () => {
+  it('sends no digest alerts yet: they come with the Weekly Digest', async () => {
     const tg = fakeTelegram();
     const u = await user();
     const s = await show();
@@ -903,11 +912,11 @@ describe('deliverAlerts', () => {
     const ep = await episode(s, T - HOUR);
     const [row] = await db
       .insert(alerts)
-      .values({ userId: u.id, kind: 'postponement', deliverAfter: T })
+      .values({ userId: u.id, kind: 'digest', deliverAfter: T })
       .returning({ id: alerts.id });
     await db
       .insert(alertEpisodes)
-      .values({ alertId: row!.id, userId: u.id, episodeId: ep, kind: 'postponement' });
+      .values({ alertId: row!.id, userId: u.id, episodeId: ep, kind: 'digest' });
     await deliver(T);
     expect(sends(tg)).toHaveLength(0);
     expect((await alertRow(row!.id)).status).toBe('pending');
@@ -932,8 +941,8 @@ describe('alert queue', () => {
     const ep = await episode(s, T - MIN);
     const queue = alertQueueRepository(env.DB);
     const alert = { userId: u.id, deliverAfter: T, episodeIds: [ep] };
-    await queue.createNewEpisodeAlerts([alert]);
-    await queue.createNewEpisodeAlerts([alert]);
+    await queue.createAlerts('new_episode', [alert], T);
+    await queue.createAlerts('new_episode', [alert], T);
     expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[ep]]);
   });
 });
@@ -951,5 +960,429 @@ describe('alerts end to end', () => {
     expect(tg.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(0);
     await tick(T + 10 * MIN, steps); // delivered
     expect(tg.calls.filter((c) => c.method === 'sendMessage')).toHaveLength(1);
+  });
+});
+
+describe('Postponement Notices (FR-34)', () => {
+  /** A sent New Episode Alert of `userId` covering `eps`. */
+  async function sentAlert(userId: string, eps: number[]) {
+    const [row] = await db
+      .insert(alerts)
+      .values({
+        userId,
+        kind: 'new_episode',
+        deliverAfter: T - DAY,
+        status: 'sent',
+        // Sent a few minutes after the Episodes of alerted() Aired.
+        sentAt: T - 55 * MIN,
+        externalMessageId: 1,
+      })
+      .returning({ id: alerts.id });
+    await db.insert(alertEpisodes).values(
+      eps.map((episodeId) => ({
+        alertId: row!.id,
+        userId,
+        episodeId,
+        kind: 'new_episode' as const,
+      })),
+    );
+    return row!.id;
+  }
+  /** A refresh at `detectedAt` moved `ep` from `from` to `to`. */
+  async function move(ep: number, from: number | null, to: number | null, detectedAt = T - MIN) {
+    await db.update(episodes).set({ airedAt: to }).where(eq(episodes.id, ep));
+    await db
+      .insert(episodeAirHistory)
+      .values({ episodeId: ep, previousAiredAt: from, newAiredAt: to, detectedAt });
+  }
+  /** Runs detectPostponed once with a previous pass at `last`, so its window is [last, now). */
+  async function postponedWindow(last: number, now: number) {
+    await db
+      .insert(jobState)
+      .values({ job: 'detectPostponed', lastSuccessAt: last })
+      .onConflictDoUpdate({ target: jobState.job, set: { lastSuccessAt: last, cursor: null } });
+    return tick(now, [detectPostponed]);
+  }
+  const notices = async (userId: string) =>
+    (await alertsOf(userId)).filter((a) => a.kind === 'postponement');
+  /** An alerted User and an Episode of a Watching show that Aired an hour ago. */
+  async function alerted(opts: Parameters<typeof user>[0] = {}) {
+    const u = await user(opts);
+    const s = await show('El Faro');
+    await track(u.id, s);
+    const ep = await episode(s, T - HOUR, { season: 2, number: 6 });
+    await sentAlert(u.id, [ep]);
+    return { u, s, ep };
+  }
+
+  it('creates one notice for a User alerted about an Episode moved later, due now', async () => {
+    const { u, s, ep } = await alerted();
+    const other = await user();
+    await track(other.id, s);
+    const pending = await user();
+    await track(pending.id, s);
+    const [row] = await db
+      .insert(alerts)
+      .values({ userId: pending.id, kind: 'new_episode', deliverAfter: T })
+      .returning({ id: alerts.id });
+    await db
+      .insert(alertEpisodes)
+      .values({ alertId: row!.id, userId: pending.id, episodeId: ep, kind: 'new_episode' });
+    await move(ep, T - HOUR, T + DAY);
+    expect(await postponedWindow(T - 5 * MIN, T)).toMatchObject({
+      ran: ['detectPostponed'],
+      failed: [],
+    });
+    expect(await notices(u.id)).toMatchObject([
+      { status: 'pending', deliverAfter: T, episodeIds: [ep] },
+    ]);
+    // Never alerted, or the alert not sent yet: nothing to postpone for them.
+    expect(await notices(other.id)).toEqual([]);
+    expect(await notices(pending.id)).toEqual([]);
+  });
+
+  it('ignores corrections under an hour, moves earlier, rows from no date and past instants', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const eps = [];
+    for (let n = 1; n <= 6; n++) eps.push(await episode(s, T - HOUR, { number: n }));
+    await sentAlert(u.id, eps);
+    await move(eps[0]!, T - 30 * MIN, T + 20 * MIN); // a correction
+    // Postponed, then brought back: 50 minutes later in all, a correction.
+    await move(eps[5]!, T - 30 * MIN, T + DAY, T - 2 * MIN);
+    await move(eps[5]!, T + DAY, T + 20 * MIN);
+    await move(eps[1]!, T - HOUR, T - 2 * HOUR); // earlier
+    await move(eps[2]!, null, T + DAY); // from no date
+    await move(eps[3]!, T - 3 * HOUR, T - HOUR); // later, but already Aired again
+    await move(eps[4]!, T - HOUR, T + HOUR); // exactly two hours later: a postponement
+    await postponedWindow(T - 5 * MIN, T);
+    expect((await notices(u.id)).map((n) => n.episodeIds)).toEqual([[eps[4]]]);
+  });
+
+  it('skips Watched Episodes, Shows no longer Watching, unlinked Users and Specials', async () => {
+    const watched = await alerted();
+    await db.insert(watchStates).values({
+      userId: watched.u.id,
+      episodeId: watched.ep,
+      watched: true,
+      changedAt: 1,
+      source: 'app',
+    });
+    await move(watched.ep, T - HOUR, T + DAY);
+    const paused = await alerted();
+    await db
+      .update(trackedShows)
+      .set({ status: 'paused' })
+      .where(eq(trackedShows.userId, paused.u.id));
+    await move(paused.ep, T - HOUR, T + DAY);
+    const unlinked = await alerted();
+    await db.delete(telegramLinks).where(eq(telegramLinks.userId, unlinked.u.id));
+    await move(unlinked.ep, T - HOUR, T + DAY);
+    const special = await alerted();
+    const sp = await episode(special.s, T - HOUR, { special: true });
+    await sentAlert(special.u.id, [sp]);
+    await move(sp, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    for (const x of [watched, paused, unlinked, special]) expect(await notices(x.u.id)).toEqual([]);
+  });
+
+  it('creates nothing twice when redone', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    await postponedWindow(T - 5 * MIN, T);
+    expect(await notices(u.id)).toHaveLength(1);
+  });
+
+  it('tells each later postponement once the earlier notice was sent, not while it waits', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Moved again while the first notice waits: that one will show the instant as it is then.
+    await move(ep, T + DAY, T + 2 * DAY, T + 4 * MIN);
+    await postponedWindow(T, T + 5 * MIN);
+    expect(await notices(u.id)).toHaveLength(1);
+    await db
+      .update(alerts)
+      .set({ status: 'sent', sentAt: T + 6 * MIN, externalMessageId: 2 })
+      .where(eq(alerts.userId, u.id));
+    // Moved again after it was sent: told again.
+    await move(ep, T + 2 * DAY, T + 3 * DAY, T + 9 * MIN);
+    await postponedWindow(T + 5 * MIN, T + 10 * MIN);
+    expect((await notices(u.id)).map((n) => n.status)).toEqual(['sent', 'pending']);
+    await postponedWindow(T + 5 * MIN, T + 10 * MIN);
+    expect(await notices(u.id)).toHaveLength(2);
+  });
+
+  it('does not tell a move again when the notice sent since already shows it', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Moved again, and the waiting notice is sent (with the new instant) before the move is read.
+    await move(ep, T + DAY, T + 2 * DAY, T + 4 * MIN);
+    await db
+      .update(alerts)
+      .set({ status: 'sent', sentAt: T + 5 * MIN, externalMessageId: 2 })
+      .where(eq(alerts.userId, u.id));
+    await postponedWindow(T, T + 5 * MIN);
+    expect(await notices(u.id)).toHaveLength(1);
+  });
+
+  it('tells a move stamped in the tick the earlier notice was sent in', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Sent at T+5 by deliverAlerts, then moved again by the refresh later in that tick.
+    await db
+      .update(alerts)
+      .set({ status: 'sent', sentAt: T + 5 * MIN, externalMessageId: 2 })
+      .where(eq(alerts.userId, u.id));
+    await move(ep, T + DAY, T + 2 * DAY, T + 5 * MIN);
+    await postponedWindow(T + 5 * MIN, T + 10 * MIN);
+    expect(await notices(u.id)).toHaveLength(2);
+  });
+
+  it('does not count an alert closed without a message as alerted', async () => {
+    const { u, ep } = await alerted();
+    await db.update(alerts).set({ externalMessageId: null }).where(eq(alerts.userId, u.id));
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    expect(await notices(u.id)).toEqual([]);
+  });
+
+  it('alerts again when a postponement is corrected to an instant after the first alert', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Corrected to half an hour ago: after the first alert went out, before the notice.
+    await move(ep, T + DAY, T - 30 * MIN, T + 4 * MIN);
+    await detectWindow(T, T + 5 * MIN);
+    const fresh = (await alertsOf(u.id)).filter(
+      (a) => a.kind === 'new_episode' && a.status === 'pending',
+    );
+    expect(fresh.map((a) => a.episodeIds)).toEqual([[ep]]);
+    // Redone: still one.
+    await detectWindow(T, T + 5 * MIN);
+    expect((await alertsOf(u.id)).filter((a) => a.kind === 'new_episode')).toHaveLength(2);
+  });
+
+  it('does not alert again after a correction with no notice since the alert', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + HOUR);
+    await postponedWindow(T - 5 * MIN, T);
+    await detectWindow(T + 55 * MIN, T + HOUR + 5 * MIN);
+    // The second alert is sent; then a 30-minute correction, which Airs too.
+    await db
+      .update(alerts)
+      .set({ status: 'sent', sentAt: T + HOUR + 5 * MIN, externalMessageId: 3 })
+      .where(eq(alerts.status, 'pending'));
+    await move(ep, T + HOUR, T + HOUR + 30 * MIN, T + HOUR + 10 * MIN);
+    await detectWindow(T + HOUR + 25 * MIN, T + HOUR + 35 * MIN);
+    expect((await alertsOf(u.id)).filter((a) => a.kind === 'new_episode')).toHaveLength(2);
+  });
+
+  it('tells a later postponement after a notice closed without a message', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Undone; the notice then goes out with nothing left to tell.
+    await move(ep, T + DAY, T - HOUR, T + 4 * MIN);
+    await db
+      .update(alerts)
+      .set({ status: 'sent', sentAt: T + 5 * MIN })
+      .where(eq(alerts.kind, 'postponement'));
+    await move(ep, T - HOUR, T + 2 * DAY, T + 9 * MIN);
+    await postponedWindow(T + 5 * MIN, T + 10 * MIN);
+    expect(await notices(u.id)).toHaveLength(2);
+  });
+
+  it('does not alert again when a postponement is undone', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    // Back to its first instant, already past: it was alerted then.
+    await move(ep, T + DAY, T - HOUR, T + 4 * MIN);
+    await detectWindow(T, T + 5 * MIN);
+    expect(
+      (await alertsOf(u.id)).filter((a) => a.status === 'pending' && a.kind === 'new_episode'),
+    ).toEqual([]);
+  });
+
+  it('alerts the Episode again when it Airs at its new instant (FR-30)', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + HOUR);
+    await postponedWindow(T - 5 * MIN, T);
+    expect(await notices(u.id)).toHaveLength(1);
+    await detectWindow(T + 55 * MIN, T + HOUR + 5 * MIN);
+    const fresh = (await alertsOf(u.id)).filter(
+      (a) => a.kind === 'new_episode' && a.status === 'pending',
+    );
+    expect(fresh.map((a) => a.episodeIds)).toEqual([[ep]]);
+  });
+
+  it('groups a Show’s postponed Episodes in one notice, per Show', async () => {
+    const u = await user();
+    const s1 = await show('El Faro');
+    const s2 = await show('Ciudad Norte');
+    await track(u.id, s1);
+    await track(u.id, s2);
+    const a = await episode(s1, T - HOUR, { number: 1 });
+    const b = await episode(s1, T - HOUR, { number: 2 });
+    const c = await episode(s2, T - HOUR, { number: 1 });
+    await sentAlert(u.id, [a, b]);
+    await sentAlert(u.id, [c]);
+    for (const ep of [a, b, c]) await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    expect((await notices(u.id)).map((n) => n.episodeIds)).toEqual([[a, b], [c]]);
+  });
+
+  it('holds a notice through Quiet Hours', async () => {
+    const night = Date.UTC(2028, 0, 1, 6) + (base - Date.UTC(2028, 0, 1, 15)); // 03:00 in Buenos Aires
+    T = night;
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY);
+    await postponedWindow(T - 5 * MIN, T);
+    expect((await notices(u.id))[0]?.deliverAfter).toBe(T + 5 * HOUR);
+  });
+
+  it('takes changes stamped in [last success, pass start): one at the pass start is the next window’s', async () => {
+    const { u, ep } = await alerted();
+    await move(ep, T - HOUR, T + DAY, T);
+    await postponedWindow(T - 5 * MIN, T);
+    expect(await notices(u.id)).toEqual([]);
+    await postponedWindow(T, T + 5 * MIN);
+    expect(await notices(u.id)).toHaveLength(1);
+  });
+
+  it('pages Shows across ticks when the budget runs out', async () => {
+    const u = await user();
+    const eps: number[] = [];
+    for (let i = 0; i < 25; i++) {
+      const s = await show(`Show ${i}`);
+      await track(u.id, s);
+      const ep = await episode(s, T - HOUR);
+      await sentAlert(u.id, [ep]);
+      await move(ep, T - HOUR, T + DAY);
+      eps.push(ep);
+    }
+    await db
+      .insert(jobState)
+      .values({ job: 'detectPostponed', lastSuccessAt: T - 5 * MIN })
+      .onConflictDoUpdate({
+        target: jobState.job,
+        set: { lastSuccessAt: T - 5 * MIN, cursor: null },
+      });
+    // Room for one unit only: 20 Shows, then the rest next tick.
+    await tick(T, [detectPostponed], { limits: { fetches: 40, queries: 6 } });
+    expect(await notices(u.id)).toHaveLength(20);
+    await tick(T + 5 * MIN, [detectPostponed]);
+    expect((await notices(u.id)).flatMap((n) => n.episodeIds).sort((x, y) => x - y)).toEqual(
+      [...eps].sort((x, y) => x - y),
+    );
+  });
+
+  describe('delivery', () => {
+    const sends = (tg: ReturnType<typeof fakeTelegram>) =>
+      tg.calls.filter((c) => c.method === 'sendMessage');
+    async function notice(userId: string, eps: number[], deliverAfter = T) {
+      const [row] = await db
+        .insert(alerts)
+        .values({ userId, kind: 'postponement', deliverAfter })
+        .returning({ id: alerts.id });
+      await db.insert(alertEpisodes).values(
+        eps.map((episodeId) => ({
+          alertId: row!.id,
+          userId,
+          episodeId,
+          kind: 'postponement' as const,
+        })),
+      );
+      return row!.id;
+    }
+
+    it('sends "⏰ Show S02E06 se pospuso para …" with no buttons, then marks it sent', async () => {
+      const tg = fakeTelegram();
+      const { u, ep } = await alerted();
+      await db
+        .update(episodes)
+        .set({ airedAt: T + DAY })
+        .where(eq(episodes.id, ep));
+      const id = await notice(u.id, [ep]);
+      await tick(T, [deliverAlerts]);
+      const [call] = sends(tg);
+      expect(call?.body.chat_id).toBe(u.chatId);
+      expect(call?.body.text).toBe('⏰ El Faro S02E06 se pospuso para mañana 12:00.');
+      expect(call?.body.reply_markup).toBeUndefined();
+      expect((await alertsOf(u.id)).find((a) => a.id === id)).toMatchObject({
+        status: 'sent',
+        externalMessageId: expect.any(Number) as number,
+      });
+    });
+
+    it('names the day further ahead, and says when there is no date', async () => {
+      const tg = fakeTelegram();
+      const { u, ep } = await alerted();
+      await db
+        .update(episodes)
+        .set({ airedAt: T + 3 * DAY })
+        .where(eq(episodes.id, ep));
+      await notice(u.id, [ep]);
+      await tick(T, [deliverAlerts]);
+      expect(sends(tg)[0]?.body.text).toMatch(
+        /^⏰ El Faro S02E06 se pospuso para el [a-záéíóúñ]+ \d\d\/\d\d 12:00\.$/,
+      );
+      const other = await alerted();
+      await db.update(episodes).set({ airedAt: null }).where(eq(episodes.id, other.ep));
+      await notice(other.u.id, [other.ep]);
+      await tick(T + MIN, [deliverAlerts]);
+      expect(sends(tg)[1]?.body.text).toBe('⏰ El Faro S02E06 se pospuso sin fecha.');
+    });
+
+    it('lists several Episodes, and leaves out those Aired since', async () => {
+      const tg = fakeTelegram();
+      const u = await user();
+      const s = await show('Ciudad Norte');
+      await track(u.id, s);
+      const later = await episode(s, T + DAY, { season: 2, number: 1 });
+      const undated = await episode(s, null, { season: 2, number: 2 });
+      const aired = await episode(s, T - MIN, { season: 2, number: 3 });
+      await notice(u.id, [later, undated, aired]);
+      await tick(T, [deliverAlerts]);
+      expect(sends(tg)[0]?.body.text).toBe(
+        '⏰ Ciudad Norte: se pospusieron 2 capítulos\n\nS02E01 → mañana 12:00\nS02E02 → sin fecha',
+      );
+    });
+
+    it('sends nothing when every Episode has Aired since, and marks it sent', async () => {
+      const tg = fakeTelegram();
+      const { u, ep } = await alerted();
+      const id = await notice(u.id, [ep]);
+      await tick(T, [deliverAlerts]);
+      expect(sends(tg)).toHaveLength(0);
+      expect((await alertsOf(u.id)).find((a) => a.id === id)).toMatchObject({
+        status: 'sent',
+        externalMessageId: null,
+      });
+    });
+
+    it('detection and delivery work end to end in one tick after a refresh', async () => {
+      const tg = fakeTelegram();
+      const { u, ep } = await alerted();
+      await move(ep, T - HOUR, T + DAY, T - 5 * MIN);
+      await db
+        .insert(jobState)
+        .values({ job: 'detectPostponed', lastSuccessAt: T - 5 * MIN })
+        .onConflictDoUpdate({
+          target: jobState.job,
+          set: { lastSuccessAt: T - 5 * MIN, cursor: null },
+        });
+      await tick(T, [detectPostponed]);
+      await tick(T + 5 * MIN, [deliverAlerts]);
+      expect(sends(tg).map((c) => c.body.text)).toEqual([
+        expect.stringContaining('se pospuso') as string,
+      ]);
+      expect(await notices(u.id)).toMatchObject([{ status: 'sent' }]);
+    });
   });
 });

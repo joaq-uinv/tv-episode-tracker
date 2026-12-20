@@ -1,6 +1,6 @@
 /**
- * The alert queue across all Users, for the `detectAired` and
- * `deliverAlerts` steps (architecture §8). Like `catalogRefresh.ts` and
+ * The alert queue across all Users, for the `detectAired`,
+ * `detectPostponed` and `deliverAlerts` steps (architecture §8). Like `catalogRefresh.ts` and
  * `housekeeping.ts`, a scheduler-only exception to "every user-owned query
  * takes a UserId" (architecture §5): detection finds which Users to alert
  * about an Episode, and delivery reads the alerts that are due and the chat
@@ -32,6 +32,56 @@ const IN_WINDOW = `
     )
   )`;
 
+/** A move later than this is a postponement; a smaller one is a correction. */
+export const POSTPONED_BY_MS = 60 * 60 * 1000;
+
+/**
+ * Episodes a Catalog refresh in `[lo, hi)` (stamped like `IN_WINDOW`'s
+ * changes) moved from a known instant, whose instant now is at least an hour
+ * later than that one and has not come by `hi`, with the latest such change.
+ * Never a Special, never a row from no date. Comparing with the instant now,
+ * not the row's new one, makes a postponement taken back a correction.
+ * Driven by the history's `detected_at` index, so a quiet tick reads nothing.
+ */
+const POSTPONED = `
+  select e.id as episode_id, e.show_id, max(h.detected_at) as detected_at
+  from episode_air_history h
+  join episodes e on e.id = h.episode_id
+  where h.detected_at >= ?1 and h.detected_at < ?2 and h.previous_aired_at is not null
+    and e.is_special = 0 and e.aired_at > ?2
+    and e.aired_at >= h.previous_aired_at + ${POSTPONED_BY_MS}
+  group by e.id`;
+
+/**
+ * The User `t.user_id` was alerted about Episode `e` at its instant now: a New
+ * Episode Alert for it is pending, failed, or was sent at or after that
+ * instant, or sent before it with no Postponement Notice made since. So an
+ * Episode postponed after its alert is alerted again when it Airs at its new
+ * instant (FR-30), but not when the postponement is undone back to an
+ * instant already out when it was alerted, nor after a mere correction.
+ */
+const ALERTED = `
+  select 1 from alert_episodes a join alerts aa on aa.id = a.alert_id
+  where a.user_id = t.user_id and a.episode_id = e.id and a.kind = 'new_episode'
+    and not (aa.status = 'sent' and aa.sent_at < e.aired_at and exists (
+      select 1 from alert_episodes p join alerts pa on pa.id = p.alert_id
+      where p.user_id = a.user_id and p.episode_id = e.id and p.kind = 'postponement'
+        and pa.created_at >= aa.sent_at))`;
+
+/** Alert kinds the queue creates and delivers so far. */
+export type QueuedKind = 'new_episode' | 'postponement';
+
+/** An Episode a User was alerted about and that was postponed. */
+export interface PostponedRow {
+  episodeId: number;
+  showId: number;
+  /** A User to notify, or null when nobody is (the row only moves the cursor). */
+  userId: string | null;
+  timeZone: string | null;
+  quietStart: string | null;
+  quietEnd: string | null;
+}
+
 /** A Release Batch: a Show's Episodes Airing at one instant (spec FR-31). */
 export interface BatchKey {
   showId: number;
@@ -55,6 +105,7 @@ export interface NewAlert {
 
 export interface DueAlert {
   id: number;
+  kind: QueuedKind;
   /** Earlier tries that Telegram failed for, for the backoff. */
   attempts: number;
   /** The User's Linked Chat. */
@@ -85,7 +136,8 @@ export function alertQueueRepository(d1: D1Database) {
      * The next `limit` Release Batches Aired in `(lo, hi]`, after `after` in
      * (Show id, instant) order, with each User to alert about each Episode:
      * Users with a Linked Chat who track the Show as Watching, have not
-     * Watched the Episode (FR-37) and were not alerted about it yet. A whole
+     * Watched the Episode (FR-37) and were not alerted about it at this
+     * instant (see `ALERTED`). A whole
      * Batch is always on one page.
      */
     async airedBatches(
@@ -110,8 +162,7 @@ export function alertQueueRepository(d1: D1Database) {
              and exists (select 1 from telegram_links l where l.user_id = t.user_id)
              and not exists (select 1 from watch_states w
                where w.user_id = t.user_id and w.episode_id = e.id and w.watched = 1)
-             and not exists (select 1 from alert_episodes a
-               where a.user_id = t.user_id and a.episode_id = e.id and a.kind = 'new_episode')
+             and not exists (${ALERTED})
            left join users u on u.id = t.user_id
            order by e.show_id, e.aired_at, e.id`,
         )
@@ -121,52 +172,119 @@ export function alertQueueRepository(d1: D1Database) {
     },
 
     /**
-     * Creates one pending New Episode Alert per entry, in one D1 batch (one
-     * transaction). An Episode the User was already alerted about is left
-     * out by the unique index, and an alert left with no Episode is removed,
-     * so a redone unit creates nothing twice.
+     * The next `limit` Shows, after Show id `after`, with Episodes postponed
+     * in `[lo, hi)` (spec FR-34), with each User to notify about each one:
+     * Users who were sent a New Episode Alert or a Postponement Notice for
+     * it, still have a Linked Chat, track the Show as Watching and have not
+     * Watched it, and have no notice for it pending, made at or after that
+     * change (this unit is being redone) or sent after it (a pending one, and
+     * one sent later, show the instant as it is when sent; one sent in the
+     * change's own tick went out before the refresh, which runs last). An
+     * alert closed without a message does not count as sent. A Show's
+     * Episodes are on one page.
      */
-    async createNewEpisodeAlerts(alerts: NewAlert[]): Promise<void> {
+    async postponed(lo: number, hi: number, after: number, limit: number): Promise<PostponedRow[]> {
+      const { results } = await d1
+        .prepare(
+          `with postponed as (${POSTPONED}),
+           moved as (
+             select distinct show_id from postponed where show_id > ?3
+             order by show_id limit ?4
+           )
+           select p.episode_id as episodeId, p.show_id as showId, t.user_id as userId,
+             u.time_zone as timeZone, u.quiet_start as quietStart, u.quiet_end as quietEnd
+           from moved m
+           join postponed p on p.show_id = m.show_id
+           left join tracked_shows t on t.show_id = p.show_id and t.status = 'watching'
+             and exists (select 1 from telegram_links l where l.user_id = t.user_id)
+             and not exists (select 1 from watch_states w
+               where w.user_id = t.user_id and w.episode_id = p.episode_id and w.watched = 1)
+             and exists (select 1 from alert_episodes ae join alerts a on a.id = ae.alert_id
+               where ae.user_id = t.user_id and ae.episode_id = p.episode_id
+                 and ae.kind in ('new_episode', 'postponement') and a.status = 'sent'
+                 and a.external_message_id is not null)
+             and not exists (select 1 from alert_episodes ae join alerts a on a.id = ae.alert_id
+               where ae.user_id = t.user_id and ae.episode_id = p.episode_id
+                 and ae.kind = 'postponement'
+                 and (a.status = 'pending' or a.created_at >= p.detected_at
+                   or a.sent_at > p.detected_at))
+           left join users u on u.id = t.user_id
+           order by p.show_id, p.episode_id`,
+        )
+        .bind(lo, hi, after, limit)
+        .all<PostponedRow>();
+      return results;
+    },
+
+    /**
+     * Creates one pending alert of `kind` per entry, made at `now`, in one
+     * D1 batch (one transaction). A New Episode Alert leaves out Episodes
+     * the User was already alerted about (the unique index; an Episode
+     * alerted again at a new instant is first taken out of its earlier, sent
+     * alert), and an alert left with no Episode is removed, so a redone unit
+     * creates nothing twice.
+     */
+    async createAlerts(kind: QueuedKind, alerts: NewAlert[], now: number): Promise<void> {
       if (alerts.length === 0) return;
       await d1.batch(
-        alerts.flatMap((a) => [
-          d1
-            .prepare(
-              `insert into alerts (user_id, kind, deliver_after) values (?1, 'new_episode', ?2)`,
-            )
-            .bind(a.userId, a.deliverAfter),
-          // The alert just inserted has the highest id: AUTOINCREMENT, and a D1 batch is
-          // one transaction with a single writer. Do not copy this outside a batch.
-          d1
-            .prepare(
-              `insert into alert_episodes (alert_id, user_id, episode_id, kind)
-               select (select max(id) from alerts), ?1, j.value, 'new_episode'
-               from json_each(?2) j where true
-               on conflict do nothing`,
-            )
-            .bind(a.userId, JSON.stringify(a.episodeIds)),
-          d1.prepare(
-            `delete from alerts where id = (select max(id) from alerts)
-             and not exists (select 1 from alert_episodes ae where ae.alert_id = alerts.id)`,
-          ),
-        ]),
+        alerts.flatMap((a) => {
+          const episodeIds = JSON.stringify(a.episodeIds);
+          const statements = [
+            // Alerted again at a new instant (see ALERTED): the earlier, sent alert gives up
+            // the Episode. A pending one, as after a redone unit, keeps it, and the unique
+            // index then leaves the Episode out of this alert.
+            ...(kind === 'new_episode'
+              ? [
+                  d1
+                    .prepare(
+                      `delete from alert_episodes where user_id = ?1 and kind = 'new_episode'
+                       and episode_id in (select value from json_each(?2))
+                       and alert_id in (select id from alerts where status = 'sent')`,
+                    )
+                    .bind(a.userId, episodeIds),
+                ]
+              : []),
+            d1
+              .prepare(
+                `insert into alerts (user_id, kind, deliver_after, created_at)
+                 values (?1, ?3, ?2, ?4)`,
+              )
+              .bind(a.userId, a.deliverAfter, kind, now),
+            // The alert just inserted has the highest id: AUTOINCREMENT, and a D1 batch is
+            // one transaction with a single writer. Do not copy this outside a batch.
+            d1
+              .prepare(
+                `insert into alert_episodes (alert_id, user_id, episode_id, kind)
+                 select (select max(id) from alerts), ?1, j.value, ?3
+                 from json_each(?2) j where true
+                 on conflict do nothing`,
+              )
+              .bind(a.userId, episodeIds, kind),
+            d1.prepare(
+              `delete from alerts where id = (select max(id) from alerts)
+               and not exists (select 1 from alert_episodes ae where ae.alert_id = alerts.id)`,
+            ),
+          ];
+          return statements;
+        }),
       );
     },
 
     /**
-     * Pending New Episode Alerts due at `now`, oldest first, each with its own User's
+     * Pending New Episode Alerts and Postponement Notices due at `now`, oldest first, each with its own User's
      * Linked Chat; leaves out the chats in `skipChats`. An alert of a User
      * with no Linked Chat is not due: it waits for one.
      */
     async due(now: number, limit: number, skipChats: number[] = []): Promise<DueAlert[]> {
       const { results } = await d1
         .prepare(
-          `select a.id, a.attempts, l.chat_id as chatId, u.time_zone as timeZone,
+          `select a.id, a.kind, a.attempts, l.chat_id as chatId, u.time_zone as timeZone,
              u.quiet_start as quietStart, u.quiet_end as quietEnd
            from alerts a
            join users u on u.id = a.user_id
            join telegram_links l on l.user_id = a.user_id
-           where a.status = 'pending' and a.kind = 'new_episode' and a.deliver_after <= ?1
+           where a.status = 'pending' and a.kind in ('new_episode', 'postponement')
+             and a.deliver_after <= ?1
              and l.chat_id not in (select value from json_each(?3))
            order by a.deliver_after, a.id limit ?2`,
         )
@@ -202,8 +320,9 @@ export function alertQueueRepository(d1: D1Database) {
     },
 
     /**
-     * Takes Episodes out of an alert, so they can be alerted again: a refresh
-     * moved them back to the future, or to no date, before it was sent.
+     * Takes Episodes out of a New Episode Alert, so they can be alerted
+     * again: a refresh moved them back to the future, or to no date, before
+     * it was sent.
      */
     async release(alertId: number, episodeIds: number[]): Promise<void> {
       await d1
