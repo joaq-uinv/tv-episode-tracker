@@ -69,7 +69,7 @@ The Owner follows many TV shows and uses Trakt, but Trakt's new-episode notifica
 - **FR-32** Alerts falling inside **Quiet Hours** (default 00:00–08:00, User's time zone) are held back and delivered when Quiet Hours end, one message per Release Batch (at most 5 messages per chat every 5 minutes, so a busy night arrives over a few minutes).
 - **FR-33** Delivery is **at-least-once**: a rare duplicate is acceptable, a lost Alert is not.
 - **FR-34** If an Episode the User was already alerted about is moved to a later air time, one **Postponement Notice** is sent.
-- **FR-35** **Weekly Digest** every Monday 09:00 (User's time zone): Episodes of Watching shows airing in the next 7 days. Can be disabled.
+- **FR-35** **Weekly Digest** every Monday 09:00 (User's time zone): Episodes of Watching shows airing in the next 7 days. Can be disabled. A Digest still undelivered when the next one is made is replaced by it; that is not a lost Alert (FR-33).
 - **FR-36** Each Alert offers "✅ Watched" (per Episode) directly in the notification.
 - **FR-37** No Alerts for Paused, Dropped or Plan to Watch shows, and none for Episodes already Watched when they Air (e.g. synced from Trakt).
 

@@ -64,6 +64,10 @@ const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEN
  *   run fails there. One alert that keeps failing alone shows only in the
  *   logs; one that fails for everyone fails every tick.
  * - A budget cut stops the run at once.
+ * "Never given up" and "nothing is lost" hold for every alert, with one
+ * replacement: a Weekly Digest still pending when next week's is made is
+ * closed unsent by `createDigests`, and the newer Digest takes its place
+ * (FR-35); that is not a lost Alert (FR-33).
  * The cursor is the tick time and the last alert id handled: an alert
  * retried later may be handled again in a later tick, and progress must move
  * the cursor. It is never read back: a handled alert is no longer due, so
