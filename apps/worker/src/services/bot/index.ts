@@ -1,3 +1,4 @@
+import { isAired, upToHere } from '@tet/shared';
 import type { Db } from '../../db/client';
 import type { TelegramClient } from '../../providers/telegram';
 import type { Repositories, UserId } from '../../repositories';
@@ -16,6 +17,7 @@ import {
 import { clip, episodeCode, episodeLine, STATUS_LABEL, TEXT } from './messages';
 import {
   backlogView,
+  batchView,
   nextView,
   searchView,
   seasonView,
@@ -23,6 +25,7 @@ import {
   showView,
   statusMenuView,
   upcomingView,
+  upToHereDoneView,
   type View,
   type ViewDeps,
 } from './views';
@@ -207,6 +210,13 @@ async function onCallback(query: NonNullable<Update['callback_query']>, deps: De
       return markEpisode(name, id, query.id, view, deps, redraw);
     case 'v':
       return redraw(await seasonView(view, id));
+    case 't':
+      return markUpTo(id, query.id, view, deps, redraw);
+    case 'l': {
+      const list = await batchView(view, id);
+      if (!list) return answerQuietly(deps, query.id, TEXT.alertGone);
+      return redraw(list);
+    }
     case 'o':
       return redraw(await showView(view, id));
     case 'f':
@@ -280,6 +290,71 @@ async function markEpisode(
   if (name === 'nw') return redraw(await nextView(view), answer);
   if (name === 'ew' || name === 'eu') return redraw(await seasonView(view, ep.id), answer);
   return redraw(await episodeMessage(ep, watched, view.chatId, deps.secret), answer);
+}
+
+/** Watch ops per applyWatchOps call (one D1 batch each). */
+const UP_TO_CHUNK = 500;
+
+/**
+ * [✅ Vistos hasta …] (FR-22, FR-51): marks Watched every Aired, still
+ * Unwatched Episode up to this one in story order (non-Specials, plus the
+ * Episode itself), and names the last Aired one in the edited message. Each op id is the press plus the Episode, so a
+ * redelivered press is a duplicate.
+ */
+async function markUpTo(
+  episodeId: number,
+  queryId: string,
+  view: ViewDeps,
+  deps: Deps,
+  redraw: (next: View, answer?: string) => Promise<void>,
+) {
+  const ep = await deps.catalog.episodeWithShow(episodeId);
+  if (!ep) {
+    await deps.telegram.answerCallback(queryId, TEXT.episodeGone);
+    return;
+  }
+  if (!(await deps.repos.trackedShows.get(view.userId, ep.showId))) {
+    await deps.telegram.answerCallback(queryId, TEXT.notTracked);
+    return;
+  }
+  const watched = new Set(
+    (await deps.repos.watchStates.listForShow(view.userId, ep.showId))
+      .filter((s) => s.watched)
+      .map((s) => s.episodeId),
+  );
+  const aired = upToHere(await deps.catalog.episodes(ep.showId), ep).filter((e) =>
+    isAired(e, deps.now),
+  );
+  // Moved to the future since the alert: the message names the last Aired one instead.
+  const last = aired.at(-1);
+  if (!last) {
+    await deps.telegram.answerCallback(queryId, TEXT.notAiredYet);
+    return;
+  }
+  const pending = aired.filter((e) => !watched.has(e.id));
+  let marked = 0;
+  for (let i = 0; i < pending.length; i += UP_TO_CHUNK) {
+    const results = await deps.tracking.applyWatchOps(
+      view.userId,
+      pending.slice(i, i + UP_TO_CHUNK).map((e) => ({
+        opId: `tg:${queryId}:${e.id}`,
+        episodeId: e.id,
+        watched: true,
+        changedAt: deps.now,
+      })),
+      'telegram',
+      deps.now,
+    );
+    if (results.some((r) => r.result === 'not_tracked')) {
+      // Untracked meanwhile.
+      await deps.telegram.answerCallback(queryId, TEXT.notTracked);
+      return;
+    }
+    marked += results.filter((r) => r.result === 'applied').length;
+  }
+  const answer =
+    marked === 0 ? 'Ya estaban vistos' : `✓ ${marked} ${marked === 1 ? 'marcado' : 'marcados'}`;
+  return redraw(await upToHereDoneView(view, { ...last, showName: ep.showName }), answer);
 }
 
 /**

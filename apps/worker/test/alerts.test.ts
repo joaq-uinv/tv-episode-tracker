@@ -520,14 +520,14 @@ describe('deliverAlerts', () => {
     });
   });
 
-  it('sends a Release Batch as one message with a button to its season page', async () => {
+  it('sends a Release Batch as one message with [📋 Ver lista] and [✅ Vistos hasta …]', async () => {
     const tg = fakeTelegram();
     const u = await user();
     const s = await show('Ciudad Norte');
     await track(u.id, s);
     const eps = [];
     for (let n = 1; n <= 12; n++) eps.push(await episode(s, T - HOUR, { season: 2, number: n }));
-    await pendingAlert(u.id, eps);
+    const id = await pendingAlert(u.id, eps);
     await deliver(T);
     const [call] = sends(tg);
     const text = String(call?.body.text);
@@ -535,12 +535,35 @@ describe('deliverAlerts', () => {
     expect(text).toContain('S02E10');
     expect(text).not.toContain('S02E11');
     expect(text).toContain('+2 más');
-    const button = (call?.body.reply_markup as { inline_keyboard: { callback_data: string }[][] })
-      .inline_keyboard[0]![0]!;
-    expect(await verifyCallback(SECRET, u.chatId, button.callback_data)).toEqual({
-      action: 'v',
-      id: eps[0],
+    const [list, upTo] = (
+      call?.body.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }
+    ).inline_keyboard[0]!;
+    expect(list?.text).toBe('📋 Ver lista');
+    expect(await verifyCallback(SECRET, u.chatId, list!.callback_data)).toEqual({
+      action: 'l',
+      id,
     });
+    expect(upTo?.text).toBe('✅ Vistos hasta S02E12');
+    expect(await verifyCallback(SECRET, u.chatId, upTo!.callback_data)).toEqual({
+      action: 't',
+      id: eps[11],
+    });
+  });
+
+  it('offers no [✅ Vistos hasta …] for a Batch of Specials only', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const eps = [];
+    for (let n = 1; n <= 2; n++) {
+      eps.push(await episode(s, T - HOUR, { season: 0, number: n, special: true }));
+    }
+    await pendingAlert(u.id, eps);
+    await deliver(T);
+    const keyboard = (sends(tg)[0]?.body.reply_markup as { inline_keyboard: { text: string }[][] })
+      .inline_keyboard;
+    expect(keyboard.flat().map((b) => b.text)).toEqual(['📋 Ver lista']);
   });
 
   it('waits for an alert that is not due yet', async () => {

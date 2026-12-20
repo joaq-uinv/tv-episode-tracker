@@ -3,7 +3,15 @@ import { and, eq } from 'drizzle-orm';
 import { env } from 'cloudflare:workers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db/client';
-import { episodes, shows, trackedShows, users, watchStates } from '../src/db/schema';
+import {
+  alertEpisodes,
+  alerts,
+  episodes,
+  shows,
+  trackedShows,
+  users,
+  watchStates,
+} from '../src/db/schema';
 import { createRepositories, type UserId } from '../src/repositories';
 import { signCallback } from '../src/security/telegram';
 import { TEXT } from '../src/services/bot/messages';
@@ -414,6 +422,201 @@ describe('/shows', () => {
   it('says when there are no Shows', async () => {
     const { chatId } = await linkedUser();
     expect((await send(chatId, '/shows')).body.text).toBe(TEXT.showsEmpty);
+  });
+});
+
+/** A sent New Episode Alert of `userId` covering `eps`. */
+async function sentAlert(userId: UserId, eps: number[]) {
+  const [row] = await db
+    .insert(alerts)
+    .values({ userId, kind: 'new_episode', deliverAfter: 0, status: 'sent' })
+    .returning({ id: alerts.id });
+  await db.insert(alertEpisodes).values(
+    eps.map((episodeId) => ({
+      alertId: row!.id,
+      userId,
+      episodeId,
+      kind: 'new_episode' as const,
+    })),
+  );
+  return row!.id;
+}
+
+describe('alert buttons (FR-22, FR-31, FR-51)', () => {
+  async function seedBatch() {
+    const { userId, chatId } = await linkedUser();
+    const now = Date.now();
+    const { showId, episodeIds } = await seedShow(userId, 'Ciudad Norte', 'watching', [
+      { season: 1, number: 1, airedAt: now - 30 * DAY },
+      { season: 1, number: 2, airedAt: now - 29 * DAY },
+      { season: 1, number: 3, airedAt: now + 30 * DAY },
+      { season: 0, number: 1, airedAt: now - 20 * DAY, isSpecial: true },
+      { season: 2, number: 1, airedAt: now - HOUR, name: 'Piloto' },
+      { season: 2, number: 2, airedAt: now - HOUR },
+      { season: 2, number: 3, airedAt: now - HOUR },
+      { season: 2, number: 4, airedAt: now + 7 * DAY },
+    ]);
+    const [s1e1, s1e2, s1e3, special, s2e1, s2e2, s2e3, s2e4] = episodeIds as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    await repos.watchStates.apply(userId, {
+      episodeId: s1e1,
+      watched: true,
+      changedAt: 1,
+      source: 'app',
+    });
+    const alertId = await sentAlert(userId, [s2e1, s2e2, s2e3]);
+    const ids = { s1e1, s1e2, s1e3, special, s2e1, s2e2, s2e3, s2e4 };
+    return { userId, chatId, showId, alertId, ids };
+  }
+  const signed = async (chatId: number, action: 't' | 'l', id: number) => ({
+    text: '',
+    callback_data: await signCallback(SECRET, chatId, action, id),
+  });
+
+  it('📋 Ver lista lists the Batch with its Watch States', async () => {
+    const { chatId, alertId } = await seedBatch();
+    const list = await tap(chatId, await signed(chatId, 'l', alertId));
+    expect(list.method).toBe('editMessageText');
+    expect(list.body.text).toBe(
+      '📺 Ciudad Norte · 3 capítulos del aviso\n\n◻️ S02E01 · "Piloto"\n◻️ S02E02\n◻️ S02E03',
+    );
+    expect(buttons(list).map((b) => b.text)).toEqual([
+      '✅ Vistos hasta S02E03',
+      '📂 Ver temporada',
+    ]);
+    const season = await tap(chatId, buttonFor('Ver temporada', list));
+    expect(season.body.text).toContain('Temporada 2');
+  });
+
+  it('✅ Vistos hasta marks every Aired Episode up to there, once', async () => {
+    const { userId, chatId, alertId, ids } = await seedBatch();
+    const list = await tap(chatId, await signed(chatId, 'l', alertId));
+    const upTo = buttonFor('Vistos hasta', list);
+    const done = await tap(chatId, upTo);
+    expect(answers().at(-1)).toBe('✓ 4 marcados');
+    expect(done.body.text).toBe('✅ Vistos hasta S02E03 · Ciudad Norte');
+    expect(buttons(done).map((b) => b.text)).toEqual(['📂 Ver temporada']);
+    const state = async (): Promise<Record<string, boolean>> =>
+      Object.fromEntries(
+        await Promise.all(
+          Object.entries(ids).map(async ([k, id]): Promise<[string, boolean]> => [
+            k,
+            await watchedOf(userId, id),
+          ]),
+        ),
+      );
+    // Not the Special, not S01E03 (not Aired yet), not S02E04 (after the Batch).
+    expect(await state()).toEqual({
+      s1e1: true,
+      s1e2: true,
+      s1e3: false,
+      special: false,
+      s2e1: true,
+      s2e2: true,
+      s2e3: true,
+      s2e4: false,
+    });
+    const rows = await db.select().from(watchStates).where(eq(watchStates.userId, userId));
+    expect(rows.filter((r) => r.source === 'telegram')).toHaveLength(4);
+    // Pressed again: nothing left to mark.
+    await tap(chatId, upTo);
+    expect(answers().at(-1)).toBe('Ya estaban vistos');
+    // The list now shows them Watched, and still offers mark-up-to for earlier Episodes.
+    const again = await tap(chatId, await signed(chatId, 'l', alertId));
+    expect(again.body.text).toContain('✅ S02E03');
+    expect(buttons(again).map((b) => b.text)).toEqual([
+      '✅ Vistos hasta S02E03',
+      '📂 Ver temporada',
+    ]);
+    await repos.watchStates.apply(userId, {
+      episodeId: ids.s1e2,
+      watched: false,
+      changedAt: Date.now() + 1,
+      source: 'app',
+    });
+    await tap(chatId, buttonFor('Vistos hasta', again));
+    expect(answers().at(-1)).toBe('✓ 1 marcado');
+    expect(await watchedOf(userId, ids.s1e2)).toBe(true);
+  });
+
+  it('names the last Aired Episode when the target was moved to the future', async () => {
+    const { userId, chatId, ids } = await seedBatch();
+    await db
+      .update(episodes)
+      .set({ airedAt: Date.now() + DAY })
+      .where(eq(episodes.id, ids.s2e3));
+    const done = await tap(chatId, await signed(chatId, 't', ids.s2e3));
+    expect(done.body.text).toBe('✅ Vistos hasta S02E02 · Ciudad Norte');
+    expect(answers().at(-1)).toBe('✓ 3 marcados');
+    expect(await watchedOf(userId, ids.s2e3)).toBe(false);
+    // Nothing Aired up to there: only an answer.
+    const future = await seedShow(userId, 'Estreno', 'watching', [
+      { season: 1, number: 1, airedAt: Date.now() + DAY },
+    ]);
+    await tap(chatId, await signed(chatId, 't', future.episodeIds[0]!));
+    expect(answers().at(-1)).toBe(TEXT.notAiredYet);
+    expect(await watchedOf(userId, future.episodeIds[0]!)).toBe(false);
+  });
+
+  it('a redelivered ✅ Vistos hasta press is applied once', async () => {
+    const { userId, chatId, ids } = await seedBatch();
+    const update = press(chatId, await signCallback(SECRET, chatId, 't', ids.s2e3), 'cb-up-to');
+    tg.failures.push(null, { status: 502, description: 'Bad Gateway' });
+    expect((await deliver(update)).status).toBe(500);
+    expect((await deliver(update)).status).toBe(200);
+    const edits = tg.calls.filter((c) => c.method === 'editMessageText');
+    expect(edits.at(-1)?.body.text).toBe('✅ Vistos hasta S02E03 · Ciudad Norte');
+    const rows = await db.select().from(watchStates).where(eq(watchStates.userId, userId));
+    expect(rows.filter((r) => r.watched)).toHaveLength(5);
+  });
+
+  it('answers for an alert or Episode that is gone, and an untracked Show', async () => {
+    const { userId, chatId, showId, alertId, ids } = await seedBatch();
+    await tap(chatId, await signed(chatId, 'l', alertId + 1000));
+    expect(answers().at(-1)).toBe(TEXT.alertGone);
+    // Only New Episode Alerts are listed.
+    const [digest] = await db
+      .insert(alerts)
+      .values({ userId, kind: 'digest', deliverAfter: 0, status: 'sent' })
+      .returning({ id: alerts.id });
+    await db
+      .insert(alertEpisodes)
+      .values({ alertId: digest!.id, userId, episodeId: ids.s2e1, kind: 'digest' });
+    await tap(chatId, await signed(chatId, 'l', digest!.id));
+    expect(answers().at(-1)).toBe(TEXT.alertGone);
+    await tap(chatId, await signed(chatId, 't', 999_999_999));
+    expect(answers().at(-1)).toBe(TEXT.episodeGone);
+    await repos.trackedShows.remove(userId, showId);
+    await tap(chatId, await signed(chatId, 't', ids.s2e3));
+    expect(answers().at(-1)).toBe(TEXT.notTracked);
+    expect(await watchedOf(userId, ids.s2e1)).toBe(false);
+    expect(tg.calls.filter((c) => c.method === 'editMessageText')).toHaveLength(0);
+  });
+
+  it('never lists another User’s alert, nor marks for them', async () => {
+    const victim = await seedBatch();
+    const { userId, chatId } = await linkedUser();
+    await tap(chatId, await signed(chatId, 'l', victim.alertId));
+    expect(answers().at(-1)).toBe(TEXT.alertGone);
+    await tap(chatId, await signed(chatId, 't', victim.ids.s2e3));
+    expect(answers().at(-1)).toBe(TEXT.notTracked);
+    expect(await watchedOf(victim.userId, victim.ids.s2e1)).toBe(false);
+    expect(await watchedOf(userId, victim.ids.s2e1)).toBe(false);
+    // A button signed for the victim's chat fails in this one.
+    await tap(chatId, {
+      text: '',
+      callback_data: await signCallback(SECRET, victim.chatId, 'l', victim.alertId),
+    });
+    expect(answers().at(-1)).toBe(TEXT.forgedButton);
+    expect(tg.calls.filter((c) => c.method === 'editMessageText')).toHaveLength(0);
   });
 });
 

@@ -1,4 +1,5 @@
 import type { Db } from '../db/client';
+import { alertsRepository } from './alerts';
 import { passkeysRepository } from './passkeys';
 import { telegramRepository } from './telegram';
 import { trackedShowsRepository } from './trackedShows';
@@ -9,6 +10,7 @@ export type { UserId } from './userId';
 
 export function createRepositories(db: Db) {
   return {
+    alerts: alertsRepository(db),
     passkeys: passkeysRepository(db),
     telegram: telegramRepository(db),
     trackedShows: trackedShowsRepository(db),

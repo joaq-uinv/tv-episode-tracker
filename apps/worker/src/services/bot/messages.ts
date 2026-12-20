@@ -69,4 +69,6 @@ export const TEXT = {
   forgedButton: 'Ese botón ya no es válido.',
   notTracked: 'Esa serie ya no está en tus series.',
   episodeGone: 'Ese capítulo ya no está en el catálogo.',
+  notAiredYet: 'Ese capítulo todavía no salió.',
+  alertGone: 'Ese aviso ya no tiene capítulos para mostrar.',
 };

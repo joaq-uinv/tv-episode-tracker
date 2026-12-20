@@ -120,6 +120,9 @@ type WithStatus<P extends string> = `${P}${StatusCode}`;
  * - `nw`: Watched from the /next list, which is then redrawn (Episode id);
  * - `ew` / `eu`: Watched / Unwatched in a season page, then redrawn (Episode id);
  * - `v`: open the season page holding an Episode (Episode id);
+ * - `t`: mark every Aired Episode up to this one Watched (FR-22), from an
+ *   alert (Episode id);
+ * - `l`: list the Episodes of a Release Batch alert (the User's alert id);
  * - `o`: open a Show (Show id);
  * - `f`: the Show Status menu of /shows (always 1);
  * - `p<status>`: a page of Tracked Shows with that Show Status (page);
@@ -134,6 +137,8 @@ export const CALLBACK_ACTIONS = [
   'ew',
   'eu',
   'v',
+  't',
+  'l',
   'o',
   'f',
   ...codes.map((c): WithStatus<'p'> => `p${c}`),
@@ -147,6 +152,8 @@ export type CallbackAction =
   | 'ew'
   | 'eu'
   | 'v'
+  | 't'
+  | 'l'
   | 'o'
   | 'f'
   | WithStatus<'p'>

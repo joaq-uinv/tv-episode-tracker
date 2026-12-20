@@ -9,6 +9,7 @@ import {
   type StatusCode,
 } from '../../security/telegram';
 import type { TrackingService } from '../tracking';
+import { upToTarget } from './alerts';
 import { airDay, dayLabel } from './format';
 import { clip, episodeCode, episodeLine, STATUS_LABEL, STATUS_TAB_LABEL, TEXT } from './messages';
 
@@ -42,6 +43,8 @@ export const SEARCH_MAX = 5;
 export const SHOWS_PAGE_SIZE = 8;
 export const SEASON_PAGE_SIZE = 10;
 const SEASON_BUTTONS_MAX = 40;
+/** Episode lines in a Release Batch list (the `l` button). */
+export const BATCH_LIST_MAX = 30;
 /** Telegram's limit is 4096 characters; leave room. */
 const TEXT_MAX = 4000;
 
@@ -284,5 +287,40 @@ export async function seasonView(d: ViewDeps, episodeId: number): Promise<View> 
   return {
     text: `📺 ${clip(ep.showName, 80)}\n${title}${range}\nTocá un capítulo para marcarlo o desmarcarlo.`,
     keyboard,
+  };
+}
+
+/**
+ * A Release Batch alert's Episodes, each with ✅ or ◻️ (the `l` button,
+ * FR-31), or undefined if the alert is not this User's or covers nothing
+ * now. [✅ Vistos hasta …] marks up to the Batch's last non-Special (FR-22).
+ */
+export async function batchView(d: ViewDeps, alertId: number): Promise<View | undefined> {
+  const list = await d.repos.alerts.batch(d.userId, alertId);
+  const first = list[0];
+  if (!first) return undefined;
+  const lines = [`📺 ${clip(first.showName, 60)} · ${list.length} capítulos del aviso`, ''];
+  for (const ep of list.slice(0, BATCH_LIST_MAX)) {
+    lines.push(`${ep.watched ? '✅' : '◻️'} ${episodeLine(ep, 40)}`);
+  }
+  if (list.length > BATCH_LIST_MAX) lines.push(`+${list.length - BATCH_LIST_MAX} más`);
+  const keyboard: InlineKeyboard = [];
+  const target = upToTarget(list);
+  // Offered even when the Batch is all Watched: earlier Episodes may not be (FR-22).
+  if (target) {
+    keyboard.push([await button(d, `✅ Vistos hasta ${episodeCode(target)}`, 't', target.id)]);
+  }
+  keyboard.push([await button(d, '📂 Ver temporada', 'v', first.id)]);
+  return { text: fit(lines), keyboard };
+}
+
+/** After [✅ Vistos hasta …]: what was marked, and the season to check it. */
+export async function upToHereDoneView(
+  d: ViewDeps,
+  ep: { id: number; season: number; number: number; isSpecial: boolean; showName: string },
+): Promise<View> {
+  return {
+    text: `✅ Vistos hasta ${episodeCode(ep)} · ${clip(ep.showName, 80)}`,
+    keyboard: [[await button(d, '📂 Ver temporada', 'v', ep.id)]],
   };
 }

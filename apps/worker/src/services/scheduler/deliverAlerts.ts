@@ -107,6 +107,7 @@ export const deliverAlerts: Step = {
         let messageId: number | null;
         try {
           const message = await newEpisodeAlert(
+            alert.id,
             aired,
             alert.chatId,
             secret,
