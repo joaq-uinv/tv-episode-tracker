@@ -55,18 +55,25 @@ const POSTPONED = `
 /**
  * The User `t.user_id` was alerted about Episode `e` at its instant now: a New
  * Episode Alert for it is pending, failed, or was sent at or after that
- * instant, or sent before it with no Postponement Notice made since. So an
- * Episode postponed after its alert is alerted again when it Airs at its new
- * instant (FR-30), but not when the postponement is undone back to an
- * instant already out when it was alerted, nor after a mere correction.
+ * instant, or sent before it with a message and no Postponement Notice made
+ * since. So an Episode postponed after its alert is alerted again when it
+ * Airs at its new instant (FR-30), but not when the postponement is undone
+ * back to an instant already out when it was alerted, nor after a mere
+ * correction. An alert closed without a message (as by an unlink) before the
+ * Episode's instant now told the User nothing: the Episode is alerted when it
+ * Airs then.
  */
 const ALERTED = `
   select 1 from alert_episodes a join alerts aa on aa.id = a.alert_id
   where a.user_id = t.user_id and a.episode_id = e.id and a.kind = 'new_episode'
-    and not (aa.status = 'sent' and aa.sent_at < e.aired_at and exists (
-      select 1 from alert_episodes p join alerts pa on pa.id = p.alert_id
-      where p.user_id = a.user_id and p.episode_id = e.id and p.kind = 'postponement'
-        and pa.created_at >= aa.sent_at))`;
+    and not (aa.status = 'sent' and aa.sent_at < e.aired_at and (
+      aa.external_message_id is null or exists (
+        select 1 from alert_episodes p join alerts pa on pa.id = p.alert_id
+        where p.user_id = a.user_id and p.episode_id = e.id and p.kind = 'postponement'
+          and pa.created_at >= aa.sent_at)))`;
+
+/** The User `?1` has a Linked Chat. */
+const LINKED = `exists (select 1 from telegram_links l where l.user_id = ?1)`;
 
 /** Alert kinds the queue creates and delivers so far. */
 export type QueuedKind = 'new_episode' | 'postponement';
@@ -262,6 +269,9 @@ export function alertQueueRepository(d1: D1Database) {
      * creates nothing twice.
      */
     async createAlerts(kind: QueuedKind, alerts: NewAlert[], now: number): Promise<void> {
+      // Every statement of an alert checks the Linked Chat again, so an unlink that
+      // committed since the Users were read creates nothing: all of them skip
+      // together (one transaction), and none acts on another alert's `max(id)`.
       if (alerts.length === 0) return;
       await d1.batch(
         alerts.flatMap((a) => {
@@ -276,7 +286,8 @@ export function alertQueueRepository(d1: D1Database) {
                     .prepare(
                       `delete from alert_episodes where user_id = ?1 and kind = 'new_episode'
                        and episode_id in (select value from json_each(?2))
-                       and alert_id in (select id from alerts where status = 'sent')`,
+                       and alert_id in (select id from alerts where status = 'sent')
+                       and ${LINKED}`,
                     )
                     .bind(a.userId, episodeIds),
                 ]
@@ -284,7 +295,7 @@ export function alertQueueRepository(d1: D1Database) {
             d1
               .prepare(
                 `insert into alerts (user_id, kind, deliver_after, created_at)
-                 values (?1, ?3, ?2, ?4)`,
+                 select ?1, ?3, ?2, ?4 where ${LINKED}`,
               )
               .bind(a.userId, a.deliverAfter, kind, now),
             // The alert just inserted has the highest id: AUTOINCREMENT, and a D1 batch is
@@ -293,14 +304,17 @@ export function alertQueueRepository(d1: D1Database) {
               .prepare(
                 `insert into alert_episodes (alert_id, user_id, episode_id, kind)
                  select (select max(id) from alerts), ?1, j.value, ?3
-                 from json_each(?2) j where true
+                 from json_each(?2) j where ${LINKED}
                  on conflict do nothing`,
               )
               .bind(a.userId, episodeIds, kind),
-            d1.prepare(
-              `delete from alerts where id = (select max(id) from alerts)
-               and not exists (select 1 from alert_episodes ae where ae.alert_id = alerts.id)`,
-            ),
+            d1
+              .prepare(
+                `delete from alerts where id = (select max(id) from alerts)
+                 and not exists (select 1 from alert_episodes ae where ae.alert_id = alerts.id)
+                 and ${LINKED}`,
+              )
+              .bind(a.userId),
           ];
           return statements;
         }),
@@ -332,8 +346,9 @@ export function alertQueueRepository(d1: D1Database) {
      * Creates this week's pending Weekly Digest for each entry, made at
      * `now`, in one D1 batch, unless the User has one made since `since`
      * (see `DIGEST_DEDUPE_MS`): a redone unit creates nothing twice. An
-     * older Digest still pending (it waited for a Linked Chat, or for
-     * Telegram) is closed without a message: this one replaces it.
+     * older Digest still pending (it waited for Telegram) is closed without
+     * a message: this one replaces it. A User unlinked since being read gets
+     * none.
      */
     async createDigests(digests: NewDigest[], since: number, now: number): Promise<void> {
       if (digests.length === 0) return;
@@ -343,7 +358,7 @@ export function alertQueueRepository(d1: D1Database) {
             .prepare(
               `insert into alerts (user_id, kind, deliver_after, created_at)
                select ?1, 'digest', ?2, ?4
-               where not exists (select 1 from alerts
+               where ${LINKED} and not exists (select 1 from alerts
                  where user_id = ?1 and kind = 'digest' and created_at >= ?3)`,
             )
             .bind(g.userId, g.deliverAfter, since, now),
@@ -388,9 +403,10 @@ export function alertQueueRepository(d1: D1Database) {
     },
 
     /**
-     * Pending New Episode Alerts, Postponement Notices and Weekly Digests due at `now`, oldest first, each with its own User's
-     * Linked Chat; leaves out the chats in `skipChats`. An alert of a User
-     * with no Linked Chat is not due: it waits for one.
+     * Pending New Episode Alerts, Postponement Notices and Weekly Digests due
+     * at `now`, oldest first, each with its own User's Linked Chat; leaves out
+     * the chats in `skipChats`. An alert of a User with no Linked Chat is not
+     * due (unlinking closes them all; this is a guard).
      */
     async due(now: number, limit: number, skipChats: number[] = []): Promise<DueAlert[]> {
       const { results } = await d1
@@ -452,7 +468,11 @@ export function alertQueueRepository(d1: D1Database) {
         .run();
     },
 
-    /** Records the outcome of one alert: sent (with the message, if one was sent) or failed. */
+    /**
+     * Records the outcome of one alert: sent (with the message, if one was
+     * sent) or failed. Only a pending alert: one an unlink closed during the
+     * send stays closed.
+     */
     async finish(
       id: number,
       status: 'sent' | 'failed',
@@ -463,16 +483,19 @@ export function alertQueueRepository(d1: D1Database) {
         .prepare(
           `update alerts set status = ?2, attempts = attempts + 1,
              sent_at = case when ?2 = 'sent' then ?3 end, external_message_id = ?4
-           where id = ?1`,
+           where id = ?1 and status = 'pending'`,
         )
         .bind(id, status, now, messageId)
         .run();
     },
 
-    /** Leaves an alert pending, to be tried again at `retryAt`. */
+    /** Leaves a pending alert pending, to be tried again at `retryAt`. */
     async retryLater(id: number, retryAt: number): Promise<void> {
       await d1
-        .prepare(`update alerts set attempts = attempts + 1, deliver_after = ?2 where id = ?1`)
+        .prepare(
+          `update alerts set attempts = attempts + 1, deliver_after = ?2
+           where id = ?1 and status = 'pending'`,
+        )
         .bind(id, retryAt)
         .run();
     },

@@ -144,8 +144,8 @@ telegram.post('/link-code', requireUser, async (c) => {
   });
 });
 
-/** Unlinks the User's chat; idempotent (always 204). */
+/** Unlinks the User's chat and closes their pending alerts; idempotent (always 204). */
 telegram.delete('/link', requireUser, async (c) => {
-  await c.var.repos.telegram.unlink(c.var.userId);
+  await c.var.repos.telegram.unlink(c.var.userId, Date.now());
   return c.body(null, 204);
 });
