@@ -34,11 +34,20 @@ export async function pingHealthcheck(
   } catch {
     parsed = undefined;
   }
-  if (parsed?.protocol !== 'https:' || parsed.search || parsed.hash) {
-    console.error('healthchecks: HEALTHCHECK_URL must be an https URL with no query');
+  const raw = url.trim();
+  if (
+    parsed?.protocol !== 'https:' ||
+    raw.includes('?') ||
+    raw.includes('#') ||
+    parsed.username ||
+    parsed.password
+  ) {
+    console.error('healthchecks: HEALTHCHECK_URL must be an https URL with no query or login');
     return;
   }
-  const target = `${parsed.href.replace(/\/+$/, '')}${failed ? '/fail' : ''}`;
+  // Origin and path only, so `/fail` always ends the path.
+  const base = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+  const target = `${base}${failed ? '/fail' : ''}`;
   try {
     const res = await fetcher(target, {
       method: 'POST',

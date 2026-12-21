@@ -203,6 +203,9 @@ describe('Healthchecks ping (FR-70)', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     await pingHealthcheck('http://hc-ping.com/abc', false, r.fetcher);
     await pingHealthcheck('https://hc-ping.com/abc?x=1', false, r.fetcher);
+    await pingHealthcheck('https://hc-ping.com/abc?', true, r.fetcher);
+    await pingHealthcheck('https://hc-ping.com/abc#', true, r.fetcher);
+    await pingHealthcheck('https://user:pass@hc-ping.com/abc', true, r.fetcher);
     await pingHealthcheck('not a url', false, r.fetcher);
     expect(r.urls).toEqual(['https://hc-ping.com/abc', 'https://hc-ping.com/abc/fail']);
   });
