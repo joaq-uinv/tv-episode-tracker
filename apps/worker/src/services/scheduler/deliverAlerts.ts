@@ -40,9 +40,9 @@ const NEXT_PAGE = { fetches: SEND_COST.fetches, queries: PAGE_COST.queries + SEN
  * (at-least-once). An Episode Watched, or a Show no longer Watching, since
  * the alert was created is left out; an alert left with nothing is marked
  * sent without a message. An Episode a refresh moved back to the future, or
- * to no date, is taken out of the alert, to be alerted when it Airs. Alerts
- * of a User with no Linked Chat wait for one (an Episode that Airs while a
- * User has none gets no alert: detection needs a Linked Chat). A
+ * to no date, is taken out of the alert, to be alerted when it Airs. A User
+ * with no Linked Chat has no pending alert: detection needs a Linked Chat,
+ * and unlinking closes the pending ones unsent (`telegram.unlink`). A
  * Postponement Notice leaves out Episodes that have Aired since; one left
  * with nothing is marked sent without a message. A Weekly Digest reads its
  * Episodes when it is sent (a late one still lists the next 7 days); with

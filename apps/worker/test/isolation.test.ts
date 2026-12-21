@@ -199,9 +199,15 @@ const cases: IsolationCase[] = [
   },
   {
     covers: 'telegram.unlink',
-    name: 'does not unlink B’s chat',
-    async run({ repos, a }) {
-      await repos.telegram.unlink(a);
+    name: 'does not unlink B’s chat or close B’s pending alerts',
+    async run({ db, repos, a, b }) {
+      const [alert] = await db
+        .insert(alerts)
+        .values({ userId: b, kind: 'new_episode', deliverAfter: 0 })
+        .returning({ id: alerts.id });
+      await repos.telegram.unlink(a, 1);
+      const [row] = await db.select().from(alerts).where(eq(alerts.id, alert!.id));
+      expect(row).toMatchObject({ status: 'pending', sentAt: null });
     },
   },
   {

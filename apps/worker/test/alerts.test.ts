@@ -16,6 +16,8 @@ import {
 } from '../src/db/schema';
 import { alertQueueRepository } from '../src/repositories/alertQueue';
 import { catalogRepository } from '../src/repositories/catalog';
+import { telegramRepository } from '../src/repositories/telegram';
+import { mintUserId } from '../src/security/mintUserId';
 import { verifyCallback } from '../src/security/telegram';
 import { catalogRefresh } from '../src/services/scheduler/catalogRefresh';
 import {
@@ -659,6 +661,41 @@ describe('deliverAlerts', () => {
     expect((await alertRow(a)).status).toBe('failed');
     expect((await alertRow(b)).status).toBe('failed');
     expect((await alertRow(c)).status).toBe('sent');
+  });
+
+  it('closes a User’s pending alerts when they unlink, so a later link gets no backlog', async () => {
+    const tg = fakeTelegram();
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const ep = await episode(s, T - HOUR);
+    const pending = await pendingAlert(u.id, [ep], T + 6 * HOUR);
+    const [digestRow] = await db
+      .insert(alerts)
+      .values({ userId: u.id, kind: 'digest', deliverAfter: T })
+      .returning({ id: alerts.id });
+    const [sent] = await db
+      .insert(alerts)
+      .values({
+        userId: u.id,
+        kind: 'new_episode',
+        deliverAfter: T - DAY,
+        status: 'sent',
+        sentAt: T - DAY,
+        externalMessageId: 7,
+      })
+      .returning({ id: alerts.id });
+    await telegramRepository(db).unlink(mintUserId(u.id), T);
+    for (const id of [pending, digestRow!.id])
+      expect(await alertRow(id)).toMatchObject({
+        status: 'sent',
+        sentAt: T,
+        externalMessageId: null,
+      });
+    expect(await alertRow(sent!.id)).toMatchObject({ sentAt: T - DAY, externalMessageId: 7 });
+    await db.insert(telegramLinks).values({ userId: u.id, chatId: u.chatId });
+    await deliver(T + DAY);
+    expect(sends(tg)).toHaveLength(0);
   });
 
   it('keeps the alerts of a User with no Linked Chat until they link one', async () => {

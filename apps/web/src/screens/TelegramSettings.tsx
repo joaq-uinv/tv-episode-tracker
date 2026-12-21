@@ -81,7 +81,8 @@ export function TelegramSettings() {
         {confirm && (
           <Sheet open title="¿Desvincular Telegram?" onClose={() => setConfirm(false)}>
             <p className="muted">
-              Ese chat deja de recibir avisos y el bot ya no te va a reconocer.
+              Ese chat deja de recibir avisos y el bot ya no te va a reconocer. Los avisos que
+              estaban por llegar se descartan.
             </p>
             <div className="row gap end">
               <button type="button" className="button" onClick={() => setConfirm(false)}>

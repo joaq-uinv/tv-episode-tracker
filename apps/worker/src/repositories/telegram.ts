@@ -1,6 +1,6 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Db } from '../db/client';
-import { telegramLinkCodes, telegramLinks } from '../db/schema';
+import { alerts, telegramLinkCodes, telegramLinks } from '../db/schema';
 import type { UserId } from './userId';
 
 /** A User's own side of Telegram linking (spec FR-42); redeeming lives in security/telegram. */
@@ -25,8 +25,20 @@ export function telegramRepository(db: Db) {
       ]);
     },
 
-    async unlink(userId: UserId): Promise<void> {
-      await db.delete(telegramLinks).where(eq(telegramLinks.userId, userId));
+    /**
+     * Unlinks the User's chat and, in the same D1 batch, closes their pending
+     * alerts without a message (`sent`, no message id): unlinking cancels their
+     * delivery, so a later link, maybe to another chat, gets no backlog
+     * (spec FR-42).
+     */
+    async unlink(userId: UserId, now: number): Promise<void> {
+      await db.batch([
+        db.delete(telegramLinks).where(eq(telegramLinks.userId, userId)),
+        db
+          .update(alerts)
+          .set({ status: 'sent', sentAt: now })
+          .where(and(eq(alerts.userId, userId), eq(alerts.status, 'pending'))),
+      ]);
     },
   };
 }

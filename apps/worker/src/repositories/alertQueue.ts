@@ -332,8 +332,7 @@ export function alertQueueRepository(d1: D1Database) {
      * Creates this week's pending Weekly Digest for each entry, made at
      * `now`, in one D1 batch, unless the User has one made since `since`
      * (see `DIGEST_DEDUPE_MS`): a redone unit creates nothing twice. An
-     * older Digest still pending (it waited for a Linked Chat, or for
-     * Telegram) is closed without a message: this one replaces it.
+     * older Digest still pending (it waited for Telegram) is closed without a message: this one replaces it.
      */
     async createDigests(digests: NewDigest[], since: number, now: number): Promise<void> {
       if (digests.length === 0) return;
@@ -390,7 +389,7 @@ export function alertQueueRepository(d1: D1Database) {
     /**
      * Pending New Episode Alerts, Postponement Notices and Weekly Digests due at `now`, oldest first, each with its own User's
      * Linked Chat; leaves out the chats in `skipChats`. An alert of a User
-     * with no Linked Chat is not due: it waits for one.
+     * with no Linked Chat is not due (unlinking closes them all; this is a guard).
      */
     async due(now: number, limit: number, skipChats: number[] = []): Promise<DueAlert[]> {
       const { results } = await d1
