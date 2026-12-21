@@ -2,7 +2,14 @@ import { deliverAfter } from '@tet/shared';
 import { telegramClient, TelegramError, type InlineKeyboard } from '../../providers/telegram';
 import { alertQueueRepository, type AlertEpisode } from '../../repositories/alertQueue';
 import { telegramConfigured } from '../../security/telegram';
-import { DIGEST_LINES_MAX, newEpisodeAlert, postponementNotice, weeklyDigest } from '../bot/alerts';
+import { jobStateRepository } from '../../repositories/jobState';
+import {
+  DIGEST_LINES_MAX,
+  newEpisodeAlert,
+  postponementNotice,
+  systemProblem,
+  weeklyDigest,
+} from '../bot/alerts';
 import { budgetCut, type Step } from './dispatcher';
 
 /** A Weekly Digest lists the next 7 days (FR-35). */
@@ -107,7 +114,23 @@ export const deliverAlerts: Step = {
         if ((perChat.get(alert.chatId) ?? 0) >= MAX_SENDS_PER_CHAT) continue;
         const all = byAlert.get(alert.id) ?? [];
         let build: () => Promise<{ text: string; keyboard?: InlineKeyboard }>;
-        if (alert.kind === 'digest') {
+        if (alert.kind === 'system') {
+          // Made without the Owner's settings: Quiet Hours are applied here.
+          const at = deliverAfter(ctx.now, alert);
+          if (at > ctx.now) {
+            await queue.hold(alert.id, at);
+            handled(alert.id);
+            continue;
+          }
+          const failing = await jobStateRepository(ctx.db).failing();
+          // Recovered meanwhile: nothing to tell.
+          if (failing.length === 0) {
+            await queue.finish(alert.id, 'sent', ctx.now, null);
+            handled(alert.id);
+            continue;
+          }
+          build = () => Promise.resolve(systemProblem(failing));
+        } else if (alert.kind === 'digest') {
           const episodes = alert.digestEnabled
             ? await queue.digestEpisodes(
                 alert.userId,

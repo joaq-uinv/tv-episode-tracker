@@ -77,7 +77,7 @@ const LINKED = `exists (select 1 from telegram_links l where l.user_id = ?1)`;
 
 /** Alert kinds the queue creates and delivers so far. */
 export type QueuedKind = 'new_episode' | 'postponement';
-export type DeliveredKind = QueuedKind | 'digest';
+export type DeliveredKind = QueuedKind | 'digest' | 'system';
 
 /** An Episode a User was alerted about and that was postponed. */
 export interface PostponedRow {
@@ -403,8 +403,8 @@ export function alertQueueRepository(d1: D1Database) {
     },
 
     /**
-     * Pending New Episode Alerts, Postponement Notices and Weekly Digests due
-     * at `now`, oldest first, each with its own User's Linked Chat; leaves out
+     * Pending New Episode Alerts, Postponement Notices, Weekly Digests and
+     * `system` alerts due at `now`, oldest first, each with its own User's Linked Chat; leaves out
      * the chats in `skipChats`. An alert of a User with no Linked Chat is not
      * due (unlinking closes them all; this is a guard).
      */
@@ -417,7 +417,7 @@ export function alertQueueRepository(d1: D1Database) {
            from alerts a
            join users u on u.id = a.user_id
            join telegram_links l on l.user_id = a.user_id
-           where a.status = 'pending' and a.kind in ('new_episode', 'postponement', 'digest')
+           where a.status = 'pending' and a.kind in ('new_episode', 'postponement', 'digest', 'system')
              and a.deliver_after <= ?1
              and l.chat_id not in (select value from json_each(?3))
            order by a.deliver_after, a.id limit ?2`,
@@ -486,6 +486,14 @@ export function alertQueueRepository(d1: D1Database) {
            where id = ?1 and status = 'pending'`,
         )
         .bind(id, status, now, messageId)
+        .run();
+    },
+
+    /** Holds a pending alert until `at` (Quiet Hours), not counting a try. */
+    async hold(id: number, at: number): Promise<void> {
+      await d1
+        .prepare(`update alerts set deliver_after = ?2 where id = ?1 and status = 'pending'`)
+        .bind(id, at)
         .run();
     },
 

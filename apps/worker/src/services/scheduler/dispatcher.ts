@@ -1,7 +1,7 @@
 import { createDb, type Db } from '../../db/client';
 import type { Env } from '../../env';
 import { createRepositories, type Repositories } from '../../repositories';
-import { jobStateRepository } from '../../repositories/jobState';
+import { jobStateRepository, SELF_ALERT_AFTER } from '../../repositories/jobState';
 import {
   Budget,
   BudgetExhaustedError,
@@ -114,6 +114,11 @@ export interface TickResult {
   failed: string[];
   /** Due, but the budget or the deadline did not allow one unit of work. */
   skipped: string[];
+  /**
+   * Steps run this tick that have now failed SELF_ALERT_AFTER times or more
+   * in a row: the Owner is told (FR-71) and Healthchecks gets a failure.
+   */
+  alerting: string[];
   used: Required<Cost>;
 }
 
@@ -176,6 +181,7 @@ export async function runTick(
     ran: [],
     failed: [],
     skipped: [],
+    alerting: [],
     used: budget.used,
   };
   const stepEnv: StepEnv = opts.env ?? {};
@@ -281,9 +287,10 @@ export async function runTick(
             lastSuccessAt: null,
           };
         }
-        const saved = await jobs.saveStep(opts.lockKey, lease, step.name, record);
+        const saved = await jobs.saveStep(opts.lockKey, lease, step.name, record, opts.now);
         if (!saved) throw new LockLostError();
         bucket.push(step.name);
+        if (record.consecutiveFailures >= SELF_ALERT_AFTER) result.alerting.push(step.name);
       }
     });
   } catch (error) {

@@ -23,4 +23,9 @@ export interface Env {
    * that signs callback buttons. Wrangler secret, at least 32 characters.
    */
   TELEGRAM_WEBHOOK_SECRET?: string;
+  /**
+   * The Healthchecks.io check's ping URL (Wrangler secret: its id lets
+   * anyone ping the check). Unset: no pings (spec FR-70).
+   */
+  HEALTHCHECK_URL?: string;
 }

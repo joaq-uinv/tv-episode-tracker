@@ -108,6 +108,17 @@ Weekly Digest (Monday 09:00, User's time zone): `🗓️ Esta semana en tus seri
 
 `/next`: one line per Watching show with its Next Episode and a ✅ button. `/search <título>`: up to 5 results, each with [➕ Viendo] [⭐ Quiero ver]. `/shows`: status filter buttons → paginated list (8 per page) → tapping a Show opens it (Show Status buttons and one button per season) → a season page (10 Episodes per page), each Episode a button showing ✅ or ◻️ that toggles it. `/backlog`: up to 12 Shows, 3 Episodes each with the Show's count. `/upcoming`: the next 14 days by day, up to 25 lines. Longer lists end with "+N más en la app".
 
+System problem (to the Owner only, FR-71; held until Quiet Hours end; no buttons):
+
+```
+⚠️ Problema del sistema
+
+• Actualización del catálogo: falló 3 veces seguidas.
+  CatalogUnavailableError: TVmaze answered 503
+```
+
+One line per job failing 3 times or more in a row when it is sent, with its last error (up to 300 characters); nothing is sent if all recovered meanwhile.
+
 Unlinked chat: "Este bot es privado. Si tenés cuenta, generá un código en Ajustes → Telegram y enviá /link CODIGO."
 
 ## 5. Visual language

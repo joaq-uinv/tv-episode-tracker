@@ -5,6 +5,7 @@ import { me } from './http/me';
 import { telegram } from './http/telegram';
 import { tracking } from './http/tracking';
 import { CatalogUnavailableError } from './providers/catalog';
+import { pingHealthcheck, tickHealth } from './providers/healthchecks';
 import { DEFAULT_LIMITS, describeError, runTick } from './services/scheduler/dispatcher';
 import { STEPS } from './services/scheduler/steps';
 import { apiSecurityHeaders, sameOrigin } from './security/webHardening';
@@ -57,11 +58,14 @@ export default {
       // Logged redacted: Drizzle's message carries the query's parameters.
       const secrets = Object.values(stepEnv).filter((v): v is string => typeof v === 'string');
       console.error('dispatcher: tick failed', describeError(error, secrets));
+      await pingHealthcheck(env.HEALTHCHECK_URL, true);
       // No cause on purpose: the runtime would log the unredacted original.
       // eslint-disable-next-line preserve-caught-error
       throw new Error('dispatcher tick failed');
     }
     // One line per tick, for tuning the budget from the Workers logs.
     console.log(JSON.stringify({ tick: controller.scheduledTime, ...result }));
+    const health = tickHealth(result);
+    if (health !== 'none') await pingHealthcheck(env.HEALTHCHECK_URL, health === 'fail');
   },
 } satisfies ExportedHandler<Env>;
