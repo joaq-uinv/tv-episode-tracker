@@ -62,6 +62,56 @@ describe('Ajustes', () => {
   });
 });
 
+describe('Ajustes → Estado del sistema', () => {
+  const job = (name: string, extra = {}) => ({
+    job: name,
+    lastSuccessAt: null,
+    consecutiveFailures: 0,
+    lastError: null,
+    ...extra,
+  });
+
+  it('shows the Owner each job, its failures and the wiring', async () => {
+    const server = settingsServer();
+    // Before the first render, which fixes the screen's own "now".
+    const twoHoursAgo = Date.now() - 2 * HOUR - 60_000;
+    renderApp('/ajustes', (call) =>
+      call.path === '/system/status'
+        ? {
+            status: 200,
+            body: {
+              jobs: [
+                job('deliverAlerts', { lastSuccessAt: twoHoursAgo }),
+                job('catalogRefresh', { consecutiveFailures: 4, lastError: 'TypeError: boom' }),
+              ],
+              pendingAlerts: 3,
+              botConfigured: true,
+              healthcheckConfigured: false,
+            },
+          }
+        : server(call),
+    );
+    const group = await screen.findByRole('region', { name: 'Estado del sistema' });
+    await within(group).findByText('Envío de avisos');
+    expect(within(group).getByText('Último OK: hace 2 h')).toBeTruthy();
+    expect(within(group).getByText('Último OK: nunca')).toBeTruthy();
+    expect(within(group).getByText('Falló 4 veces seguidas')).toBeTruthy();
+    expect(within(group).getByText('TypeError: boom')).toBeTruthy();
+    expect(within(group).getByText('Configurado')).toBeTruthy();
+    expect(within(group).getByText('Sin configurar')).toBeTruthy();
+  });
+
+  it('stays hidden from a User who is not the Owner', async () => {
+    const server = settingsServer();
+    const { calls } = renderApp('/ajustes', (call) =>
+      call.path === '/system/status' ? { status: 403, body: { error: 'forbidden' } } : server(call),
+    );
+    await screen.findByRole('heading', { name: 'Passkeys' });
+    await waitFor(() => expect(calls.some((c) => c.path === '/system/status')).toBe(true));
+    expect(screen.queryByRole('heading', { name: 'Estado del sistema' })).toBeNull();
+  });
+});
+
 describe('Agregar sheet', () => {
   const now = Date.now();
   const result: SearchResult = {

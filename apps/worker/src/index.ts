@@ -2,6 +2,7 @@ import type { Env } from './env';
 import { createApp, withDb } from './http/app';
 import { auth } from './http/auth';
 import { me } from './http/me';
+import { system } from './http/system';
 import { telegram } from './http/telegram';
 import { tracking } from './http/tracking';
 import { CatalogUnavailableError } from './providers/catalog';
@@ -22,6 +23,7 @@ app.use('*', withDb);
 app.get('/health', (c) => c.json({ status: 'ok' }));
 app.route('/auth', auth);
 app.route('/me', me);
+app.route('/system', system);
 app.route('/telegram', telegram);
 app.route('/', tracking);
 

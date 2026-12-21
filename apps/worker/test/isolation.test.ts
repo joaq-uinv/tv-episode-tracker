@@ -211,6 +211,21 @@ const cases: IsolationCase[] = [
     },
   },
   {
+    covers: 'users.isOwner',
+    name: 'answers only about A, and reveals nothing of B',
+    async run({ repos, a }) {
+      expect(typeof (await repos.users.isOwner(a))).toBe('boolean');
+    },
+  },
+  {
+    covers: 'alerts.pendingCount',
+    name: 'does not count B’s pending alerts',
+    async run({ db, repos, a, b }) {
+      await db.insert(alerts).values({ userId: b, kind: 'new_episode', deliverAfter: 0 });
+      expect(await repos.alerts.pendingCount(a)).toBe(0);
+    },
+  },
+  {
     covers: 'users.unusedRecoveryCodes',
     name: 'does not count B’s recovery codes',
     async run({ repos, a }) {
@@ -293,6 +308,13 @@ const httpCases: { name: string; run: (ctx: TwoUsers, cookie: string) => Promise
         cookie,
       });
       expect(res.status).toBe(404);
+    },
+  },
+  {
+    name: 'GET /system/status shows no job data unless A is the Owner',
+    async run({ repos, a }, cookie) {
+      const res = await client().call('/system/status', { cookie });
+      expect(res.status).toBe((await repos.users.isOwner(a)) ? 200 : 403);
     },
   },
   {

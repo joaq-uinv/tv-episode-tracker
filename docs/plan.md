@@ -63,7 +63,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Weekly Digest (`weeklyDigest`; `deliverAlerts` sends it).
 - [x] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
 - [x] Healthchecks.io ping + self-alert after 3 failures.
-- [ ] System status in Ajustes (spec FR-72).
+- [x] System status in Ajustes (spec FR-72): jobs, failures, pending alerts; Trakt's last sync and outbox arrive with Phase 2.
 - [ ] Measure CPU/subrequests per tick in staging; tune budgets. Check that a metered response body cut off at the tick's deadline rejects with the abort signal's own reason in workerd (the dispatcher counts a body-read cut as out of budget only then; architecture §8).
 
 - **Exit**: acceptance criteria 1, 3, 4, 5, 6, 8, 9 from the spec pass in production. Owner uses it daily.
@@ -76,6 +76,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [ ] Outbox push with backoff and pre-check before retrying `add`.
 - [ ] Pull via `last_activities` + paginated history; daily reconcile with removals (ADR 0004).
 - [ ] Integration tests with recorded Trakt fixtures, including duplicate-play prevention.
+- [ ] Trakt's last sync and pending outbox items in Ajustes → Estado del sistema (spec FR-72).
 - **Exit**: acceptance criteria 2 and 7 pass.
 
 ## Phase 3 — Offline queue, Web Push, data rights (≈ 1–1.5 weeks)

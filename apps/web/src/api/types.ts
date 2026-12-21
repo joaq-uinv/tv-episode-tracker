@@ -104,3 +104,19 @@ export interface PasskeySummary {
   createdAt: number;
   lastUsedAt: number | null;
 }
+
+/** One scheduled job's health (spec FR-72; architecture §8). */
+export interface JobStatus {
+  job: string;
+  lastSuccessAt: number | null;
+  consecutiveFailures: number;
+  lastError: string | null;
+}
+
+/** GET /api/system/status: Ajustes → Estado del sistema, Owner only. */
+export interface SystemStatus {
+  jobs: JobStatus[];
+  pendingAlerts: number;
+  botConfigured: boolean;
+  healthcheckConfigured: boolean;
+}
