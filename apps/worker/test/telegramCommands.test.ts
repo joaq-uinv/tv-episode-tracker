@@ -625,26 +625,48 @@ describe('alert buttons (FR-22, FR-31, FR-51)', () => {
     expect(buttons(empty).map((b) => b.text)).toEqual(['📺 Ver serie']);
   });
 
-  it('caps a long Backlog at 30 lines and counts the rest', async () => {
+  it('caps a long Backlog at 30 lines in story order, and Vistos hasta marks just those', async () => {
     const { userId, chatId } = await linkedUser();
     const now = Date.now();
-    const { showId } = await seedShow(
+    // 33 Episodes; S01E02 was backfilled, so it Aired after all the others.
+    const { showId, episodeIds } = await seedShow(
       userId,
       'Larga',
       'watching',
       Array.from({ length: 33 }, (_, i) => ({
         season: 1,
         number: i + 1,
-        airedAt: now - (40 - i) * DAY,
+        airedAt: i === 1 ? now - DAY : now - (40 - i) * DAY,
       })),
     );
     const list = await tap(chatId, await signed(chatId, 'b', showId));
     const text = String(list.body.text);
-    expect(text.split('\n')[0]).toBe('📺 Larga · 33 pendientes');
+    const lines = text.split('\n');
+    expect(lines[0]).toBe('📺 Larga · 33 pendientes');
+    expect(lines.slice(2, 5)).toEqual(['◻️ S01E01', '◻️ S01E02', '◻️ S01E03']);
     expect(text).toContain('◻️ S01E30');
     expect(text).not.toContain('S01E31');
     expect(text.endsWith('+3 más en la app')).toBe(true);
-    expect(buttons(list)[0]?.text).toBe('✅ Vistos hasta S01E30');
+    await tap(chatId, buttonFor('Vistos hasta S01E30', list));
+    expect(answers().at(-1)).toBe('✓ 30 marcados');
+    const watched = await Promise.all(episodeIds.map((id) => watchedOf(userId, id)));
+    expect(watched.map((w, i) => (w ? i + 1 : 0)).filter(Boolean)).toEqual(
+      Array.from({ length: 30 }, (_, i) => i + 1),
+    );
+  });
+
+  it('says why a Show has no Backlog: not Watching, or gone from the Catalog', async () => {
+    const { userId, chatId } = await linkedUser();
+    const { showId } = await seedShow(userId, 'Quieta', 'paused', [
+      { season: 1, number: 1, airedAt: Date.now() - DAY },
+    ]);
+    const paused = await tap(chatId, await signed(chatId, 'b', showId));
+    expect(paused.body.text).toBe(
+      '📺 Quieta está en Pausada: sus capítulos no cuentan como pendientes.',
+    );
+    expect(buttons(paused).map((b) => b.text)).toEqual(['📺 Ver serie']);
+    const gone = await tap(chatId, await signed(chatId, 'b', 999_999_999));
+    expect(gone.body.text).toBe(TEXT.showGone);
   });
 
   it('never lists another User’s alert, nor marks for them', async () => {
@@ -665,7 +687,7 @@ describe('alert buttons (FR-22, FR-31, FR-51)', () => {
     expect(tg.calls.filter((c) => c.method === 'editMessageText')).toHaveLength(0);
     // The victim's Show, which this User does not track: no Backlog shown.
     const backlog = await tap(chatId, await signed(chatId, 'b', victim.showId));
-    expect(backlog.body.text).toBe('✅ No tenés capítulos pendientes de Ciudad Norte.');
+    expect(backlog.body.text).toBe(TEXT.notTracked);
   });
 });
 

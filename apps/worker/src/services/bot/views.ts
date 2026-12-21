@@ -313,21 +313,31 @@ export async function batchView(d: ViewDeps, alertId: number): Promise<View | un
 
 /**
  * A Show's Backlog, from a single-Episode alert's [📋 Pendientes de la serie]
- * (the `b` button): its Aired, Unwatched, non-Special Episodes in air order
- * (FR-24), with [✅ Vistos hasta …] for the last one listed (FR-22) and the
- * season of the first. Only the User's own Watching Show has any.
+ * (the `b` button): its Aired, Unwatched, non-Special Episodes in story
+ * order (FR-24), with [✅ Vistos hasta …] for the last one listed (FR-22):
+ * the list is a prefix in story order, so that button marks exactly the
+ * Episodes listed. Only the User's own Watching Show has any.
  */
 export async function showBacklogView(d: ViewDeps, showId: number): Promise<View> {
   const list = await d.repos.trackedShows.backlogEpisodes(d.userId, d.now, {
     showId,
     limit: BATCH_LIST_MAX,
+    storyOrder: true,
   });
   const first = list[0];
   if (!first) {
-    const show = await d.catalog.show(showId);
+    const [show, tracked] = await Promise.all([
+      d.catalog.show(showId),
+      d.repos.trackedShows.get(d.userId, showId),
+    ]);
     if (!show) return { text: TEXT.showGone, keyboard: [] };
+    if (!tracked) return { text: TEXT.notTracked, keyboard: [] };
+    const name = clip(show.name, 80);
     return {
-      text: `✅ No tenés capítulos pendientes de ${clip(show.name, 80)}.`,
+      text:
+        tracked.status === 'watching'
+          ? `✅ No tenés capítulos pendientes de ${name}.`
+          : `📺 ${name} está en ${STATUS_LABEL[tracked.status]}: sus capítulos no cuentan como pendientes.`,
       keyboard: [[await button(d, '📺 Ver serie', 'o', showId)]],
     };
   }

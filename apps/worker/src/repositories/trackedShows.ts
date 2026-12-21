@@ -119,16 +119,21 @@ export function trackedShowsRepository(db: Db) {
      * survives Episodes being marked between pages. Each row also carries its Show's full pending count and
      * most recent pending air time, so a page of rows still orders the
      * Shows correctly (spec FR-24). `showId` narrows it to one Show.
+     * `storyOrder` orders by season and number instead (not with `after`).
      */
     async backlogEpisodes(
       userId: UserId,
       now: number,
-      page: { limit: number; after?: number; showId?: number },
+      page: { limit: number; after?: number; showId?: number; storyOrder?: boolean },
     ): Promise<(EpisodeWithShow & { pendingInShow: number; latestAiredAt: number })[]> {
       return db.all(sql`
         select * from (
         select *, row_number() over (partition by "showId"
-          order by "airedAt", "season", "number", "id") as "rank"
+          order by ${
+            page.storyOrder
+              ? sql`"season", "number", "id"`
+              : sql`"airedAt", "season", "number", "id"`
+          }) as "rank"
         from (
           select ${episodeWithShow},
             count(*) over (partition by e.show_id) as "pendingInShow",
