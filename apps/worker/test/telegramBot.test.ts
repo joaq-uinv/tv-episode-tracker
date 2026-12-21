@@ -207,6 +207,10 @@ describe('linking', () => {
       .insert(alerts)
       .values({ userId, kind: 'new_episode', deliverAfter: 0 })
       .returning({ id: alerts.id });
+    const [system] = await db
+      .insert(alerts)
+      .values({ userId, kind: 'system', deliverAfter: 0 })
+      .returning({ id: alerts.id });
     const c = client();
     c.cookie = cookie;
     const before = Date.now();
@@ -214,6 +218,8 @@ describe('linking', () => {
     const [row] = await db.select().from(alerts).where(eq(alerts.id, alert!.id));
     expect(row).toMatchObject({ status: 'sent', externalMessageId: null });
     expect(row!.sentAt).toBeGreaterThanOrEqual(before);
+    const [left] = await db.select().from(alerts).where(eq(alerts.id, system!.id));
+    expect(left).toMatchObject({ status: 'pending', sentAt: null });
     expect((await c.call('/telegram/link', { method: 'DELETE' })).status).toBe(204);
     await deliver(message(chatId, '/start'));
     expect(sent().at(-1)).toBe(TEXT.unlinked);

@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { alerts, telegramLinkCodes, telegramLinks } from '../db/schema';
 import type { UserId } from './userId';
@@ -27,9 +27,11 @@ export function telegramRepository(db: Db) {
 
     /**
      * Unlinks the User's chat and, in the same D1 batch, closes their pending
-     * alerts without a message (`sent`, no message id): unlinking cancels their
-     * delivery, so a later link, maybe to another chat, gets no backlog
-     * (spec FR-42).
+     * New Episode Alerts, Postponement Notices and Weekly Digests without a
+     * message (`sent`, no message id): unlinking cancels their delivery, so a
+     * later link, maybe to another chat, gets no backlog (spec FR-42). A
+     * `system` alert (about the service, for the Owner) is not the User's
+     * backlog and is left alone.
      */
     async unlink(userId: UserId, now: number): Promise<void> {
       await db.batch([
@@ -37,7 +39,13 @@ export function telegramRepository(db: Db) {
         db
           .update(alerts)
           .set({ status: 'sent', sentAt: now })
-          .where(and(eq(alerts.userId, userId), eq(alerts.status, 'pending'))),
+          .where(
+            and(
+              eq(alerts.userId, userId),
+              eq(alerts.status, 'pending'),
+              inArray(alerts.kind, ['new_episode', 'postponement', 'digest']),
+            ),
+          ),
       ]);
     },
   };

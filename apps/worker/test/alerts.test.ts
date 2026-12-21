@@ -981,7 +981,16 @@ describe('alert queue', () => {
     const v = await user();
     const s = await show();
     const ep = await episode(s, T - MIN);
+    const old = await episode(s, T - DAY);
     const queue = alertQueueRepository(env.DB);
+    // U was sent an alert for `old` before unlinking.
+    const [sent] = await db
+      .insert(alerts)
+      .values({ userId: u.id, kind: 'new_episode', deliverAfter: 0, status: 'sent', sentAt: 1 })
+      .returning({ id: alerts.id });
+    await db
+      .insert(alertEpisodes)
+      .values({ alertId: sent!.id, userId: u.id, episodeId: old, kind: 'new_episode' });
     // Another User's Digest has the highest id and no Episodes.
     const [d] = await db
       .insert(alerts)
@@ -989,7 +998,7 @@ describe('alert queue', () => {
       .returning({ id: alerts.id });
     await queue.createAlerts(
       'new_episode',
-      [{ userId: u.id, deliverAfter: T, episodeIds: [ep] }],
+      [{ userId: u.id, deliverAfter: T, episodeIds: [ep, old] }],
       T,
     );
     await queue.createAlerts(
@@ -998,8 +1007,11 @@ describe('alert queue', () => {
       T,
     );
     await queue.createDigests([{ userId: u.id, deliverAfter: T }], T - DAY, T);
-    expect(await alertsOf(u.id)).toEqual([]);
+    expect((await alertsOf(u.id)).map((a) => a.id)).toEqual([sent!.id]);
     expect(await db.select().from(alerts).where(eq(alerts.id, d!.id))).toHaveLength(1);
+    // No Episode row anywhere for U but the sent alert's, none on V's Digest.
+    const rows = await db.select().from(alertEpisodes).where(eq(alertEpisodes.userId, u.id));
+    expect(rows.map((r) => [r.alertId, r.episodeId])).toEqual([[sent!.id, old]]);
   });
 
   it('leaves an alert an unlink closed during its send closed', async () => {

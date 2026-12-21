@@ -77,7 +77,7 @@ The Owner follows many TV shows and uses Trakt, but Trakt's new-episode notifica
 
 - **FR-40** MVP channel: **Telegram** bot. Phase 3: **Web Push** (on iPhone only when the PWA is installed to the Home Screen, iOS ≥ 16.4; action buttons are not shown on iOS, so tapping opens the Episode in the PWA).
 - **FR-41** The User chooses which channels are active in Settings.
-- **FR-42** Linking Telegram: the PWA shows a one-time code (valid 10 minutes); the User sends `/link <code>` to the bot. The bot ignores every chat that is not a Linked Chat, except for `/start` and `/link`. Unlinking (in the PWA) closes the User's pending Alerts unsent: it cancels their delivery, which is not a lost Alert (FR-33), and a later link, to the same chat or another, gets no backlog (that week's Digest included); what Airs after it is alerted as usual.
+- **FR-42** Linking Telegram: the PWA shows a one-time code (valid 10 minutes); the User sends `/link <code>` to the bot. The bot ignores every chat that is not a Linked Chat, except for `/start` and `/link`. Unlinking (in the PWA) closes the User's pending Alerts (New Episode Alerts, Postponement Notices, Weekly Digests) unsent: it cancels their delivery, which is not a lost Alert (FR-33), and a later link, to the same chat or another, gets no backlog (that week's Digest included); what Airs after it is alerted as usual.
 
 ### 5.6 Telegram bot
 
