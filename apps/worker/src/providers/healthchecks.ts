@@ -28,11 +28,17 @@ export async function pingHealthcheck(
   fetcher: typeof fetch = fetch,
 ): Promise<void> {
   if (!url) return;
-  if (!url.startsWith('https://')) {
-    console.error('healthchecks: HEALTHCHECK_URL must be an https URL');
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    parsed = undefined;
+  }
+  if (parsed?.protocol !== 'https:' || parsed.search || parsed.hash) {
+    console.error('healthchecks: HEALTHCHECK_URL must be an https URL with no query');
     return;
   }
-  const target = `${url.replace(/\/+$/, '')}${failed ? '/fail' : ''}`;
+  const target = `${parsed.href.replace(/\/+$/, '')}${failed ? '/fail' : ''}`;
   try {
     const res = await fetcher(target, {
       method: 'POST',

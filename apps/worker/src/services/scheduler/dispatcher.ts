@@ -115,8 +115,9 @@ export interface TickResult {
   /** Due, but the budget or the deadline did not allow one unit of work. */
   skipped: string[];
   /**
-   * Steps run this tick that have now failed SELF_ALERT_AFTER times or more
-   * in a row: the Owner is told (FR-71) and Healthchecks gets a failure.
+   * Steps that have now failed SELF_ALERT_AFTER times or more in a row (run
+   * this tick and failed again, or skipped while failing): the Owner is told
+   * (FR-71) and Healthchecks gets a failure.
    */
   alerting: string[];
   used: Required<Cost>;
@@ -215,6 +216,8 @@ export async function runTick(
         // One unit of work, plus the query that records the outcome.
         if (!budget.has({ ...step.unitCost, queries: (step.unitCost.queries ?? 0) + 1 })) {
           result.skipped.push(step.name);
+          // Not run, so not recovered: still reported as failing.
+          if (failures >= SELF_ALERT_AFTER) result.alerting.push(step.name);
           continue;
         }
 

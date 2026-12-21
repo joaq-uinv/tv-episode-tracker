@@ -97,6 +97,30 @@ describe('system alert (FR-71)', () => {
     expect((await tick([ok], T + 2 * HOUR)).alerting).toEqual([]);
   });
 
+  it('still reports a failing step that the budget skipped', async () => {
+    const step = failing(unique('job'));
+    for (let i = 0; i < 3; i++) await tick([step], T + i * 5 * MIN);
+    // A step before it spends what it would need.
+    const spender: Step = {
+      name: unique('spender'),
+      everyMs: 0,
+      unitCost: { queries: 1 },
+      async run({ db: stepDb }) {
+        for (let i = 0; i < 5; i++) await stepDb.select().from(jobState).limit(1);
+        return { cursor: null };
+      },
+    };
+    const skipped = await runTick(env.DB, [spender, { ...step, unitCost: { queries: 33 } }], {
+      now: T + 15 * MIN,
+      clock: () => T + 15 * MIN,
+      limits: { fetches: 40, queries: 40 },
+      lockKey: unique('lock'),
+      env,
+    });
+    expect(skipped.skipped).toEqual([step.name]);
+    expect(skipped.alerting).toEqual([step.name]);
+  });
+
   it('queues no second one while one is pending, even an hour later', async () => {
     const step = failing(unique('job'));
     for (let i = 0; i < 3; i++) await tick([step], T + i * 5 * MIN);
@@ -178,6 +202,8 @@ describe('Healthchecks ping (FR-70)', () => {
     await pingHealthcheck(undefined, false, r.fetcher);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     await pingHealthcheck('http://hc-ping.com/abc', false, r.fetcher);
+    await pingHealthcheck('https://hc-ping.com/abc?x=1', false, r.fetcher);
+    await pingHealthcheck('not a url', false, r.fetcher);
     expect(r.urls).toEqual(['https://hc-ping.com/abc', 'https://hc-ping.com/abc/fail']);
   });
 
