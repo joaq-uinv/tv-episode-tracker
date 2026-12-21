@@ -62,7 +62,8 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Postponement Notices (`detectPostponed`; `deliverAlerts` sends them).
 - [x] Weekly Digest (`weeklyDigest`; `deliverAlerts` sends it).
 - [x] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
-- [ ] Healthchecks.io ping + self-alert after 3 failures; system status in Ajustes.
+- [x] Healthchecks.io ping + self-alert after 3 failures.
+- [ ] System status in Ajustes (spec FR-72).
 - [ ] Measure CPU/subrequests per tick in staging; tune budgets. Check that a metered response body cut off at the tick's deadline rejects with the abort signal's own reason in workerd (the dispatcher counts a body-read cut as out of budget only then; architecture §8).
 
 - **Exit**: acceptance criteria 1, 3, 4, 5, 6, 8, 9 from the spec pass in production. Owner uses it daily.
@@ -96,7 +97,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 1. Create a Cloudflare account (free) and a GitHub repository.
 2. Create the Telegram bot with @BotFather and keep the token.
 3. Register a Trakt API application (redirect URI = `https://<domain>/api/trakt/oauth/callback`).
-4. Create a Healthchecks.io check (period 5 min, grace 15 min).
+4. Create a Healthchecks.io check (period 5 min, grace 15 min) and store its ping URL as the `HEALTHCHECK_URL` secret.
 5. Store all secrets with `wrangler secret put` (never in the repo), starting with `BOOTSTRAP_TOKEN` for the first passkey.
 
 ## Open risks to watch

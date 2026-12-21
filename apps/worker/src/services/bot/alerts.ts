@@ -186,3 +186,30 @@ function zone(timeZone: string): string {
     return 'UTC';
   }
 }
+
+/** Spanish names of the scheduled jobs, for the `system` alert. */
+const JOB_LABEL: Record<string, string> = {
+  deliverAlerts: 'Envío de avisos',
+  detectAired: 'Detección de estrenos',
+  detectPostponed: 'Detección de postergaciones',
+  catalogRefresh: 'Actualización del catálogo',
+  weeklyDigest: 'Resumen semanal',
+  housekeeping: 'Limpieza',
+};
+
+/**
+ * The Owner's "system problem" message (spec FR-71): each job failing too
+ * often in a row, with how many times and its last error (stored redacted).
+ */
+export function systemProblem(
+  jobs: { job: string; failures: number; lastError: string | null }[],
+): {
+  text: string;
+} {
+  const lines = ['⚠️ Problema del sistema', ''];
+  for (const j of jobs) {
+    lines.push(`• ${JOB_LABEL[j.job] ?? j.job}: falló ${j.failures} veces seguidas.`);
+    if (j.lastError) lines.push(`  ${clip(j.lastError, 300)}`);
+  }
+  return { text: lines.join('\n') };
+}
