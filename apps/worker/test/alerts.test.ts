@@ -674,6 +674,10 @@ describe('deliverAlerts', () => {
       .insert(alerts)
       .values({ userId: u.id, kind: 'digest', deliverAfter: T })
       .returning({ id: alerts.id });
+    const [notice] = await db
+      .insert(alerts)
+      .values({ userId: u.id, kind: 'postponement', deliverAfter: T })
+      .returning({ id: alerts.id });
     const [sent] = await db
       .insert(alerts)
       .values({
@@ -686,7 +690,7 @@ describe('deliverAlerts', () => {
       })
       .returning({ id: alerts.id });
     await telegramRepository(db).unlink(mintUserId(u.id), T);
-    for (const id of [pending, digestRow!.id])
+    for (const id of [pending, digestRow!.id, notice!.id])
       expect(await alertRow(id)).toMatchObject({
         status: 'sent',
         sentAt: T,
@@ -696,9 +700,12 @@ describe('deliverAlerts', () => {
     await db.insert(telegramLinks).values({ userId: u.id, chatId: u.chatId });
     await deliver(T + DAY);
     expect(sends(tg)).toHaveLength(0);
+    // Nor alerted again: the Episode had Aired when the alert was closed.
+    await detectWindow(T - 2 * HOUR, T + DAY);
+    expect(await alertsOf(u.id)).toHaveLength(4);
   });
 
-  it('keeps the alerts of a User with no Linked Chat until they link one', async () => {
+  it('does not send an alert whose User has no Linked Chat (a guard: unlinking closes them)', async () => {
     const tg = fakeTelegram();
     const u = await user();
     const s = await show();
@@ -967,6 +974,46 @@ describe('alert queue', () => {
     await queue.createAlerts('new_episode', [alert], T);
     await queue.createAlerts('new_episode', [alert], T);
     expect((await alertsOf(u.id)).map((a) => a.episodeIds)).toEqual([[ep]]);
+  });
+
+  it('creates nothing for a User unlinked since they were read, touching no other alert', async () => {
+    const u = await user({ linked: false });
+    const v = await user();
+    const s = await show();
+    const ep = await episode(s, T - MIN);
+    const queue = alertQueueRepository(env.DB);
+    // Another User's Digest has the highest id and no Episodes.
+    const [d] = await db
+      .insert(alerts)
+      .values({ userId: v.id, kind: 'digest', deliverAfter: T })
+      .returning({ id: alerts.id });
+    await queue.createAlerts(
+      'new_episode',
+      [{ userId: u.id, deliverAfter: T, episodeIds: [ep] }],
+      T,
+    );
+    await queue.createAlerts(
+      'postponement',
+      [{ userId: u.id, deliverAfter: T, episodeIds: [ep] }],
+      T,
+    );
+    await queue.createDigests([{ userId: u.id, deliverAfter: T }], T - DAY, T);
+    expect(await alertsOf(u.id)).toEqual([]);
+    expect(await db.select().from(alerts).where(eq(alerts.id, d!.id))).toHaveLength(1);
+  });
+
+  it('leaves an alert an unlink closed during its send closed', async () => {
+    const u = await user();
+    const [a] = await db
+      .insert(alerts)
+      .values({ userId: u.id, kind: 'new_episode', deliverAfter: T, status: 'sent', sentAt: T })
+      .returning({ id: alerts.id });
+    const queue = alertQueueRepository(env.DB);
+    await queue.finish(a!.id, 'sent', T + MIN, 42);
+    await queue.finish(a!.id, 'failed', T + MIN, null);
+    await queue.retryLater(a!.id, T + HOUR);
+    const [row] = await db.select().from(alerts).where(eq(alerts.id, a!.id));
+    expect(row).toMatchObject({ status: 'sent', sentAt: T, externalMessageId: null, attempts: 0 });
   });
 });
 
@@ -1241,6 +1288,26 @@ describe('Postponement Notices (FR-34)', () => {
     const fresh = (await alertsOf(u.id)).filter(
       (a) => a.kind === 'new_episode' && a.status === 'pending',
     );
+    expect(fresh.map((a) => a.episodeIds)).toEqual([[ep]]);
+  });
+
+  it('alerts an Episode moved to the future after an unlink closed its alert, when it Airs', async () => {
+    const u = await user();
+    const s = await show();
+    await track(u.id, s);
+    const ep = await episode(s, T - HOUR);
+    const [row] = await db
+      .insert(alerts)
+      .values({ userId: u.id, kind: 'new_episode', deliverAfter: T + 6 * HOUR })
+      .returning({ id: alerts.id });
+    await db
+      .insert(alertEpisodes)
+      .values({ alertId: row!.id, userId: u.id, episodeId: ep, kind: 'new_episode' });
+    await telegramRepository(db).unlink(mintUserId(u.id), T);
+    await move(ep, T - HOUR, T + DAY, T + HOUR);
+    await db.insert(telegramLinks).values({ userId: u.id, chatId: u.chatId });
+    await detectWindow(T + DAY - 5 * MIN, T + DAY + 5 * MIN);
+    const fresh = (await alertsOf(u.id)).filter((a) => a.status === 'pending');
     expect(fresh.map((a) => a.episodeIds)).toEqual([[ep]]);
   });
 

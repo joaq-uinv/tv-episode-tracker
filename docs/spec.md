@@ -67,7 +67,7 @@ The Owner follows many TV shows and uses Trakt, but Trakt's new-episode notifica
   - no date → never Aired.
 - **FR-31** Episodes of the same Show Airing at the same instant form a **Release Batch** and produce one Alert ("8 new episodes of X (S2)") with a "see list" action.
 - **FR-32** Alerts falling inside **Quiet Hours** (default 00:00–08:00, User's time zone) are held back and delivered when Quiet Hours end, one message per Release Batch (at most 5 messages per chat every 5 minutes, so a busy night arrives over a few minutes).
-- **FR-33** Delivery is **at-least-once**: a rare duplicate is acceptable, a lost Alert is not.
+- **FR-33** Delivery is **at-least-once**: a rare duplicate is acceptable, a lost Alert is not (an Alert cancelled by an unlink, FR-42, or a Digest replaced by the next one, FR-35, is not lost).
 - **FR-34** If an Episode the User was already alerted about is moved to a later air time, one **Postponement Notice** is sent.
 - **FR-35** **Weekly Digest** every Monday 09:00 (User's time zone): Episodes of Watching shows airing in the next 7 days. Can be disabled. A Digest still undelivered when the next one is made is replaced by it; that is not a lost Alert (FR-33).
 - **FR-36** Each Alert offers "✅ Watched" (per Episode) directly in the notification.
@@ -77,7 +77,7 @@ The Owner follows many TV shows and uses Trakt, but Trakt's new-episode notifica
 
 - **FR-40** MVP channel: **Telegram** bot. Phase 3: **Web Push** (on iPhone only when the PWA is installed to the Home Screen, iOS ≥ 16.4; action buttons are not shown on iOS, so tapping opens the Episode in the PWA).
 - **FR-41** The User chooses which channels are active in Settings.
-- **FR-42** Linking Telegram: the PWA shows a one-time code (valid 10 minutes); the User sends `/link <code>` to the bot. The bot ignores every chat that is not a Linked Chat, except for `/start` and `/link`. Unlinking (in the PWA) closes the User's pending Alerts unsent: it cancels their delivery, which is not a lost Alert (FR-33), and a later link, to the same chat or another, gets no backlog.
+- **FR-42** Linking Telegram: the PWA shows a one-time code (valid 10 minutes); the User sends `/link <code>` to the bot. The bot ignores every chat that is not a Linked Chat, except for `/start` and `/link`. Unlinking (in the PWA) closes the User's pending Alerts unsent: it cancels their delivery, which is not a lost Alert (FR-33), and a later link, to the same chat or another, gets no backlog (that week's Digest included); what Airs after it is alerted as usual.
 
 ### 5.6 Telegram bot
 
