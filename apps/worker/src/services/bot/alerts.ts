@@ -6,6 +6,7 @@ import { clip, episodeCode, episodeLine } from './messages';
 /** An Episode as an alert shows it. */
 export interface AlertEpisodeView {
   id: number;
+  showId: number;
   showName: string;
   season: number;
   number: number;
@@ -42,7 +43,13 @@ export async function newEpisodeAlert(
     return {
       text: `📺 ${show}\n${episodeLine(first)}\n${aired}`,
       keyboard: [
-        [{ text: '✅ Visto', callback_data: await signCallback(secret, chatId, 'w', first.id) }],
+        [
+          { text: '✅ Visto', callback_data: await signCallback(secret, chatId, 'w', first.id) },
+          {
+            text: '📋 Pendientes de la serie',
+            callback_data: await signCallback(secret, chatId, 'b', first.showId),
+          },
+        ],
       ],
     };
   }

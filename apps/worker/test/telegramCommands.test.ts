@@ -476,7 +476,7 @@ describe('alert buttons (FR-22, FR-31, FR-51)', () => {
     const ids = { s1e1, s1e2, s1e3, special, s2e1, s2e2, s2e3, s2e4 };
     return { userId, chatId, showId, alertId, ids };
   }
-  const signed = async (chatId: number, action: 't' | 'l', id: number) => ({
+  const signed = async (chatId: number, action: 't' | 'l' | 'b', id: number) => ({
     text: '',
     callback_data: await signCallback(SECRET, chatId, action, id),
   });
@@ -601,6 +601,74 @@ describe('alert buttons (FR-22, FR-31, FR-51)', () => {
     expect(tg.calls.filter((c) => c.method === 'editMessageText')).toHaveLength(0);
   });
 
+  it('📋 Pendientes de la serie lists the Show’s Backlog, with Vistos hasta', async () => {
+    const { userId, chatId, showId, ids } = await seedBatch();
+    const list = await tap(chatId, await signed(chatId, 'b', showId));
+    expect(list.method).toBe('editMessageText');
+    // Not the Special, nor Episodes not Aired yet; S01E01 is Watched.
+    expect(list.body.text).toBe(
+      '📺 Ciudad Norte · 4 pendientes\n\n◻️ S01E02\n◻️ S02E01 · "Piloto"\n◻️ S02E02\n◻️ S02E03',
+    );
+    expect(buttons(list).map((b) => b.text)).toEqual([
+      '✅ Vistos hasta S02E03',
+      '📂 Ver temporada',
+    ]);
+    const season = await tap(chatId, buttonFor('Ver temporada', list));
+    expect(season.body.text).toContain('Temporada 1');
+    const done = await tap(chatId, buttonFor('Vistos hasta', list));
+    expect(answers().at(-1)).toBe('✓ 4 marcados');
+    expect(done.body.text).toBe('✅ Vistos hasta S02E03 · Ciudad Norte');
+    expect(await watchedOf(userId, ids.s1e3)).toBe(false);
+    // Nothing left: says so, with the Show.
+    const empty = await tap(chatId, await signed(chatId, 'b', showId));
+    expect(empty.body.text).toBe('✅ No tenés capítulos pendientes de Ciudad Norte.');
+    expect(buttons(empty).map((b) => b.text)).toEqual(['📺 Ver serie']);
+  });
+
+  it('caps a long Backlog at 30 lines in story order, and Vistos hasta marks just those', async () => {
+    const { userId, chatId } = await linkedUser();
+    const now = Date.now();
+    // 33 Episodes; S01E02 was backfilled, so it Aired after all the others.
+    const { showId, episodeIds } = await seedShow(
+      userId,
+      'Larga',
+      'watching',
+      Array.from({ length: 33 }, (_, i) => ({
+        season: 1,
+        number: i + 1,
+        airedAt: i === 1 ? now - DAY : now - (40 - i) * DAY,
+      })),
+    );
+    const list = await tap(chatId, await signed(chatId, 'b', showId));
+    const text = String(list.body.text);
+    const lines = text.split('\n');
+    expect(lines[0]).toBe('📺 Larga · 33 pendientes');
+    expect(lines.slice(2, 5)).toEqual(['◻️ S01E01', '◻️ S01E02', '◻️ S01E03']);
+    expect(text).toContain('◻️ S01E30');
+    expect(text).not.toContain('S01E31');
+    expect(text.endsWith('+3 más en la app')).toBe(true);
+    await tap(chatId, buttonFor('Vistos hasta S01E30', list));
+    expect(answers().at(-1)).toBe('✓ 30 marcados');
+    const watched = await Promise.all(episodeIds.map((id) => watchedOf(userId, id)));
+    expect(watched.map((w, i) => (w ? i + 1 : 0)).filter(Boolean)).toEqual(
+      Array.from({ length: 30 }, (_, i) => i + 1),
+    );
+  });
+
+  it('says why a Show has no Backlog: not Watching, or gone from the Catalog', async () => {
+    const { userId, chatId } = await linkedUser();
+    const { showId } = await seedShow(userId, 'Quieta', 'paused', [
+      { season: 1, number: 1, airedAt: Date.now() - DAY },
+    ]);
+    const paused = await tap(chatId, await signed(chatId, 'b', showId));
+    expect(paused.body.text).toBe(
+      '📺 Quieta está en Pausada: sus capítulos no cuentan como pendientes.',
+    );
+    expect(buttons(paused).map((b) => b.text)).toEqual(['📺 Ver serie']);
+    const gone = await tap(chatId, await signed(chatId, 'b', 999_999_999));
+    expect(gone.body.text).toBe(TEXT.showGone);
+  });
+
   it('never lists another User’s alert, nor marks for them', async () => {
     const victim = await seedBatch();
     const { userId, chatId } = await linkedUser();
@@ -617,6 +685,9 @@ describe('alert buttons (FR-22, FR-31, FR-51)', () => {
     });
     expect(answers().at(-1)).toBe(TEXT.forgedButton);
     expect(tg.calls.filter((c) => c.method === 'editMessageText')).toHaveLength(0);
+    // The victim's Show, which this User does not track: no Backlog shown.
+    const backlog = await tap(chatId, await signed(chatId, 'b', victim.showId));
+    expect(backlog.body.text).toBe(TEXT.notTracked);
   });
 });
 

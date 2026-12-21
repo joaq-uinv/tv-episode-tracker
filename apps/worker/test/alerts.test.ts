@@ -521,11 +521,18 @@ describe('deliverAlerts', () => {
     const [call] = sends(tg);
     expect(call?.body.chat_id).toBe(u.chatId);
     expect(call?.body.text).toBe('📺 El Faro\nS02E05 · "Marea alta"\nSalió hoy 11:50');
-    const button = (call?.body.reply_markup as { inline_keyboard: { callback_data: string }[][] })
-      .inline_keyboard[0]![0]!;
-    expect(await verifyCallback(SECRET, u.chatId, button.callback_data)).toEqual({
+    const [visto, pending] = (
+      call?.body.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }
+    ).inline_keyboard[0]!;
+    expect(visto?.text).toBe('✅ Visto');
+    expect(await verifyCallback(SECRET, u.chatId, visto!.callback_data)).toEqual({
       action: 'w',
       id: ep,
+    });
+    expect(pending?.text).toBe('📋 Pendientes de la serie');
+    expect(await verifyCallback(SECRET, u.chatId, pending!.callback_data)).toEqual({
+      action: 'b',
+      id: s,
     });
     expect(await alertRow(id)).toMatchObject({
       status: 'sent',

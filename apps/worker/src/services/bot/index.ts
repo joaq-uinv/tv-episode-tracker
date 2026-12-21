@@ -18,6 +18,7 @@ import { clip, episodeCode, episodeLine, STATUS_LABEL, TEXT } from './messages';
 import {
   backlogView,
   batchView,
+  showBacklogView,
   nextView,
   searchView,
   seasonView,
@@ -217,6 +218,8 @@ async function onCallback(query: NonNullable<Update['callback_query']>, deps: De
       if (!list) return answerQuietly(deps, query.id, TEXT.alertGone);
       return redraw(list);
     }
+    case 'b':
+      return redraw(await showBacklogView(view, id));
     case 'o':
       return redraw(await showView(view, id));
     case 'f':
