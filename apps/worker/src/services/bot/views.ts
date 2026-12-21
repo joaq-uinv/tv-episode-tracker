@@ -42,7 +42,7 @@ export const SEARCH_MAX = 5;
 export const SHOWS_PAGE_SIZE = 8;
 export const SEASON_PAGE_SIZE = 10;
 const SEASON_BUTTONS_MAX = 40;
-/** Episode lines in a Release Batch list (the `l` button). */
+/** Episode lines in a Release Batch list (the `l` button) and a Show's Backlog (`b`). */
 export const BATCH_LIST_MAX = 30;
 /** Telegram's limit is 4096 characters; leave room. */
 const TEXT_MAX = 4000;
@@ -309,6 +309,43 @@ export async function batchView(d: ViewDeps, alertId: number): Promise<View | un
   }
   keyboard.push([await button(d, '📂 Ver temporada', 'v', first.id)]);
   return { text: fit(lines), keyboard };
+}
+
+/**
+ * A Show's Backlog, from a single-Episode alert's [📋 Pendientes de la serie]
+ * (the `b` button): its Aired, Unwatched, non-Special Episodes in air order
+ * (FR-24), with [✅ Vistos hasta …] for the last one listed (FR-22) and the
+ * season of the first. Only the User's own Watching Show has any.
+ */
+export async function showBacklogView(d: ViewDeps, showId: number): Promise<View> {
+  const list = await d.repos.trackedShows.backlogEpisodes(d.userId, d.now, {
+    showId,
+    limit: BATCH_LIST_MAX,
+  });
+  const first = list[0];
+  if (!first) {
+    const show = await d.catalog.show(showId);
+    if (!show) return { text: TEXT.showGone, keyboard: [] };
+    return {
+      text: `✅ No tenés capítulos pendientes de ${clip(show.name, 80)}.`,
+      keyboard: [[await button(d, '📺 Ver serie', 'o', showId)]],
+    };
+  }
+  const total = first.pendingInShow;
+  const lines = [
+    `📺 ${clip(first.showName, 60)} · ${total} ${total === 1 ? 'pendiente' : 'pendientes'}`,
+    '',
+  ];
+  for (const ep of list) lines.push(`◻️ ${episodeLine(ep, 40)}`);
+  if (total > list.length) lines.push(`+${total - list.length} más en la app`);
+  const last = list.at(-1)!;
+  return {
+    text: fit(lines),
+    keyboard: [
+      [await button(d, `✅ Vistos hasta ${episodeCode(last)}`, 't', last.id)],
+      [await button(d, '📂 Ver temporada', 'v', first.id)],
+    ],
+  };
 }
 
 /** After [✅ Vistos hasta …]: what was marked, and the season to check it. */
