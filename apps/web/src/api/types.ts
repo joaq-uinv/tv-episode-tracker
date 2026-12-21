@@ -21,6 +21,8 @@ export interface Me {
   quietEnd: string;
   digestEnabled: boolean;
   recoveryCodesLeft: number;
+  /** The earliest User: sees Ajustes → Estado del sistema (FR-72). */
+  isOwner: boolean;
 }
 
 export type SettingsPatch = Partial<

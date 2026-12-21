@@ -1,6 +1,6 @@
 import { jobLabel } from '@tet/shared';
 import { useState } from 'react';
-import { useSystemStatus } from '../api/hooks';
+import { useMe, useSystemStatus } from '../api/hooks';
 import type { JobStatus } from '../api/types';
 import { LoadError, Loading } from '../components/States';
 import { relativePast } from '../lib/format';
@@ -9,14 +9,17 @@ const yesNo = (on: boolean) => (on ? 'Configurado' : 'Sin configurar');
 
 /**
  * Ajustes → Estado del sistema (design §3.5, spec FR-72), shown to the
- * Owner only: when each scheduled job last finished, which ones keep
+ * Owner only (`/me`'s isOwner): when each scheduled job's last complete pass
+ * started, which ones keep
  * failing and why, and the instance's own wiring. Trakt's last sync and the
  * outbox join it in Phase 2.
  */
 export function SystemStatus() {
-  const status = useSystemStatus();
+  const me = useMe();
+  const isOwner = me.data?.isOwner === true;
+  const status = useSystemStatus(isOwner);
   const [now] = useState(() => Date.now());
-  if (status.data === null) return null;
+  if (!isOwner || status.data === null) return null;
   return (
     <section className="group" aria-labelledby="sistema">
       <h2 id="sistema" className="section-title">
@@ -34,7 +37,7 @@ export function SystemStatus() {
             ))}
           </dl>
           <dl className="facts">
-            <dt>Avisos por enviar</dt>
+            <dt>Avisos en cola</dt>
             <dd>{status.data.pendingAlerts}</dd>
             <dt>Bot de Telegram</dt>
             <dd>{yesNo(status.data.botConfigured)}</dd>
@@ -53,7 +56,7 @@ function JobFact({ job, now }: { job: JobStatus; now: number }) {
     <>
       <dt>{jobLabel(job.job)}</dt>
       <dd>
-        <span>{`Último OK: ${last}`}</span>
+        <span>{`Última pasada completa: ${last}`}</span>
         {job.consecutiveFailures > 0 && (
           <>
             <br />

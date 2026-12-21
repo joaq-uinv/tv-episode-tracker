@@ -56,5 +56,6 @@ export const ME = {
     timeZone: 'America/Argentina/Buenos_Aires',
     locale: 'es-AR',
     recoveryCodesLeft: 10,
+    isOwner: true,
   },
 };

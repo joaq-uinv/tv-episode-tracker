@@ -301,13 +301,15 @@ export function useLogout() {
 }
 
 /**
- * Ajustes → Estado del sistema (spec FR-72), for the Owner only: another
- * User gets 403, read here as null so the group stays hidden. Never kept
- * offline (vite.config.ts caches only the reading screens' answers).
+ * Ajustes → Estado del sistema (spec FR-72), asked only for the Owner
+ * (`enabled`); a 403 all the same (ownership moved) reads as null, which
+ * hides the group. Never kept offline (vite.config.ts caches only the
+ * reading screens' answers).
  */
-export const useSystemStatus = () =>
+export const useSystemStatus = (enabled: boolean) =>
   useQuery({
     queryKey: keys.system,
+    enabled,
     queryFn: async ({ signal }) => {
       try {
         return await api<SystemStatus>('/system/status', { signal });

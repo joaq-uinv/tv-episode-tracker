@@ -44,6 +44,15 @@ describe('users.isOwner', () => {
   });
 });
 
+describe('GET /api/me', () => {
+  it('tells the Owner, and only the Owner, that they are', async () => {
+    const owner = await client().call('/me', { cookie: ownerCookie });
+    expect(await owner.json()).toMatchObject({ displayName: 'Owner', isOwner: true });
+    const other = await client().call('/me', { cookie: otherCookie });
+    expect(await other.json()).toMatchObject({ displayName: 'Other', isOwner: false });
+  });
+});
+
 describe('GET /api/system/status', () => {
   it('answers 401 without a session', async () => {
     expect((await client().call('/system/status', { cookie: '' })).status).toBe(401);

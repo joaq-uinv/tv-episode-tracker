@@ -137,7 +137,7 @@ The main defence against leaks between Users is structural:
 | `POST /auth/recovery` | Sign in with a recovery code (public, rate-limited) |
 | `POST /auth/logout` | End session |
 | `GET /auth/passkeys`, `DELETE /auth/passkeys/:id` | List / revoke own passkeys (any of them, the last one included: recovery codes still sign in) |
-| `GET /me`, `PATCH /me/settings` | Profile, time zone, quiet hours, digest (channels join in phase 3, with Web Push) |
+| `GET /me`, `PATCH /me/settings` | Profile, time zone, quiet hours, digest (channels join in phase 3, with Web Push); `isOwner` tells the PWA whether to show Estado del sistema |
 | `GET /catalog/search?q=` | Search TVmaze (proxied, cached 1 h in the Cache API, which is a no-op on `*.workers.dev`). Results are saved as Show rows without Episodes so they get local ids; every `:showId` below is that local id |
 | `GET /shows?status=` | Tracked Shows with Next Episode id, Aired and Unwatched counts |
 | `PUT /shows/:showId` | Track/update status `{ status }` (idempotent upsert; loads the Show's Episodes from the Catalog the first time it is tracked or viewed) |
@@ -153,7 +153,7 @@ The main defence against leaks between Users is structural:
 | `POST /trakt/import` (preview) / `POST /trakt/import/confirm` | Import history |
 | `POST /trakt/reimport`, `DELETE /trakt/link` | Re-import, unlink |
 | `GET /sync-issues` | "Not matched" report |
-| `GET /system/status` | Ajustes → Estado del sistema (FR-72), for the Owner only (the earliest User, as in §8; anyone else gets `403 forbidden` and the PWA hides the group): each scheduled job in §8's order with `lastSuccessAt`, `consecutiveFailures` and `lastError` (redacted when stored, §8), the Owner's own pending alerts, and whether the bot and the Healthchecks ping are configured (never the secrets). Trakt's last sync and pending outbox items join in phase 2 |
+| `GET /system/status` | Ajustes → Estado del sistema (FR-72), for the Owner only (the earliest User, as in §8; anyone else gets `403 forbidden`; the PWA asks only when `/me` says `isOwner`, and hides the group on a 403): each scheduled job in §8's order with `lastSuccessAt` (when its last complete pass started, §8), `consecutiveFailures` and `lastError` (redacted when stored, §8), the Owner's own pending alerts (queued, Quiet Hours and the Weekly Digest's wait included), and whether the bot and the Healthchecks ping are configured (never the secrets). Trakt's last sync and pending outbox items join in phase 2 |
 | `GET /export` | Full JSON export |
 | `DELETE /me` | Delete account (requires fresh passkey assertion) |
 | `POST /telegram/webhook` (public) | Telegram updates; requires `X-Telegram-Bot-Api-Secret-Token` |

@@ -93,22 +93,34 @@ describe('Ajustes → Estado del sistema', () => {
     );
     const group = await screen.findByRole('region', { name: 'Estado del sistema' });
     await within(group).findByText('Envío de avisos');
-    expect(within(group).getByText('Último OK: hace 2 h')).toBeTruthy();
-    expect(within(group).getByText('Último OK: nunca')).toBeTruthy();
+    expect(within(group).getByText('Última pasada completa: hace 2 h')).toBeTruthy();
+    expect(within(group).getByText('Última pasada completa: nunca')).toBeTruthy();
     expect(within(group).getByText('Falló 4 veces seguidas')).toBeTruthy();
     expect(within(group).getByText('TypeError: boom')).toBeTruthy();
     expect(within(group).getByText('Configurado')).toBeTruthy();
     expect(within(group).getByText('Sin configurar')).toBeTruthy();
   });
 
-  it('stays hidden from a User who is not the Owner', async () => {
+  it('is never asked for, nor shown, for a User who is not the Owner', async () => {
+    const server = settingsServer({ ...ME.body, isOwner: false });
+    const { calls } = renderApp('/ajustes', (call) =>
+      call.path === '/system/status' ? { status: 403, body: { error: 'forbidden' } } : server(call),
+    );
+    await screen.findByRole('heading', { name: 'Passkeys' });
+    expect(screen.queryByRole('heading', { name: 'Estado del sistema' })).toBeNull();
+    expect(calls.some((c) => c.path === '/system/status')).toBe(false);
+  });
+
+  it('hides the group when the server answers 403 all the same', async () => {
     const server = settingsServer();
     const { calls } = renderApp('/ajustes', (call) =>
       call.path === '/system/status' ? { status: 403, body: { error: 'forbidden' } } : server(call),
     );
     await screen.findByRole('heading', { name: 'Passkeys' });
     await waitFor(() => expect(calls.some((c) => c.path === '/system/status')).toBe(true));
-    expect(screen.queryByRole('heading', { name: 'Estado del sistema' })).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'Estado del sistema' })).toBeNull(),
+    );
   });
 });
 

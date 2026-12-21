@@ -66,7 +66,7 @@ Groups:
 3. **Telegram**: linked status; "Vincular" shows an 8-character code (as "4F2K 9QXA") + "Enviá `/link 4F2K9QXA` a @<bot>", with a deep link `https://t.me/<bot>?start=4F2K9QXA`, and a countdown of its 10 minutes; "Desvincular", confirmed in a sheet that says the chat stops getting alerts and pending ones are dropped (spec FR-42).
 4. **Trakt**: linked user; last sync; "Reimportar"; "Sin coincidencia (3)" → list.
 5. **Mis datos**: "Exportar (JSON)", "Borrar cuenta" (red; requires passkey confirmation).
-6. **Estado del sistema** (Owner only; hidden for other Users): each scheduled job by its Spanish name ("Actualización del catálogo", …) with "Último OK: hace 2 h" (or "nunca") and, when failing, "Falló N veces seguidas" ("Falló la última vez" for one) plus the last error; then "Avisos por enviar", "Bot de Telegram" and "Healthchecks" (Configurado / Sin configurar). Phase 2 adds last Trakt sync and outbox pending.
+6. **Estado del sistema** (Owner only: neither asked for nor shown for other Users): each scheduled job by its Spanish name ("Actualización del catálogo", …) with "Última pasada completa: hace 2 h" (counted from when that pass started; "nunca" before the first) and, when failing, "Falló N veces seguidas" ("Falló la última vez" for one) plus the last error; then "Avisos en cola", "Bot de Telegram" and "Healthchecks" (Configurado / Sin configurar). Phase 2 adds last Trakt sync and outbox pending.
 
 ### 3.6 Sign-in
 
