@@ -1,6 +1,6 @@
 /**
  * The alert queue across all Users, for the `detectAired`,
- * `detectPostponed` and `deliverAlerts` steps (architecture §8). Like `catalogRefresh.ts` and
+ * `detectPostponed`, `weeklyDigest` and `deliverAlerts` steps (architecture §8). Like `catalogRefresh.ts` and
  * `housekeeping.ts`, a scheduler-only exception to "every user-owned query
  * takes a UserId" (architecture §5): detection finds which Users to alert
  * about an Episode, and delivery reads the alerts that are due and the chat
@@ -70,6 +70,7 @@ const ALERTED = `
 
 /** Alert kinds the queue creates and delivers so far. */
 export type QueuedKind = 'new_episode' | 'postponement';
+export type DeliveredKind = QueuedKind | 'digest';
 
 /** An Episode a User was alerted about and that was postponed. */
 export interface PostponedRow {
@@ -105,7 +106,12 @@ export interface NewAlert {
 
 export interface DueAlert {
   id: number;
-  kind: QueuedKind;
+  createdAt: number;
+  kind: DeliveredKind;
+  /** The alert's own User, for a Weekly Digest's Episodes. */
+  userId: string;
+  /** Whether the User still wants the Weekly Digest (FR-35). */
+  digestEnabled: boolean;
   /** Earlier tries that Telegram failed for, for the backoff. */
   attempts: number;
   /** The User's Linked Chat. */
@@ -114,6 +120,37 @@ export interface DueAlert {
   timeZone: string;
   quietStart: string;
   quietEnd: string;
+}
+
+/** A User who wants the Weekly Digest and has a Linked Chat. */
+export interface DigestUser {
+  userId: string;
+  timeZone: string;
+  quietStart: string;
+  quietEnd: string;
+}
+
+export interface NewDigest {
+  userId: string;
+  deliverAfter: number;
+}
+
+/**
+ * A Digest made this recently means this week's exists: longer than any
+ * gap between two zones' Monday 09:00 (26 hours, UTC+14 to UTC−12), so a
+ * User who changes time zone mid-week gets one, and shorter than a week.
+ */
+export const DIGEST_DEDUPE_MS = 3 * 24 * 60 * 60 * 1000;
+
+/** An Episode a Weekly Digest lists, with how many the Digest has in all. */
+export interface DigestEpisode {
+  showName: string;
+  season: number;
+  number: number;
+  isSpecial: boolean;
+  airedAt: number;
+  airPrecision: 'exact' | 'date' | 'none';
+  total: number;
 }
 
 export interface AlertEpisode {
@@ -271,26 +308,107 @@ export function alertQueueRepository(d1: D1Database) {
     },
 
     /**
-     * Pending New Episode Alerts and Postponement Notices due at `now`, oldest first, each with its own User's
+     * The next `limit` Users after `after` (by id) who want the Weekly
+     * Digest, have a Linked Chat and have no Digest made since `since`.
+     */
+    async digestUsers(after: string, since: number, limit: number): Promise<DigestUser[]> {
+      const { results } = await d1
+        .prepare(
+          `select u.id as userId, u.time_zone as timeZone,
+             u.quiet_start as quietStart, u.quiet_end as quietEnd
+           from users u
+           where u.digest_enabled = 1 and u.id > ?1
+             and exists (select 1 from telegram_links l where l.user_id = u.id)
+             and not exists (select 1 from alerts a
+               where a.user_id = u.id and a.kind = 'digest' and a.created_at >= ?3)
+           order by u.id limit ?2`,
+        )
+        .bind(after, limit, since)
+        .all<DigestUser>();
+      return results;
+    },
+
+    /**
+     * Creates this week's pending Weekly Digest for each entry, made at
+     * `now`, in one D1 batch, unless the User has one made since `since`
+     * (see `DIGEST_DEDUPE_MS`): a redone unit creates nothing twice. An
+     * older Digest still pending (it waited for a Linked Chat, or for
+     * Telegram) is closed without a message: this one replaces it.
+     */
+    async createDigests(digests: NewDigest[], since: number, now: number): Promise<void> {
+      if (digests.length === 0) return;
+      await d1.batch(
+        digests.flatMap((g) => [
+          d1
+            .prepare(
+              `insert into alerts (user_id, kind, deliver_after, created_at)
+               select ?1, 'digest', ?2, ?4
+               where not exists (select 1 from alerts
+                 where user_id = ?1 and kind = 'digest' and created_at >= ?3)`,
+            )
+            .bind(g.userId, g.deliverAfter, since, now),
+          // Only older ones: the Digest just made (or kept, when redone) is within `since`.
+          d1
+            .prepare(
+              `update alerts set status = 'sent', sent_at = ?3
+               where user_id = ?1 and kind = 'digest' and status = 'pending' and created_at < ?2`,
+            )
+            .bind(g.userId, since, now),
+        ]),
+      );
+    },
+
+    /**
+     * A User's Weekly Digest Episodes: non-Specials of Shows tracked as
+     * Watching airing in `(from, until]`, in air order, the first `limit`,
+     * each with the count of all of them.
+     */
+    async digestEpisodes(
+      userId: string,
+      from: number,
+      until: number,
+      limit: number,
+    ): Promise<DigestEpisode[]> {
+      const { results } = await d1
+        .prepare(
+          `select s.name as showName, e.season, e.number, e.is_special as isSpecial,
+             e.aired_at as airedAt, e.air_precision as airPrecision,
+             count(*) over () as total
+           from tracked_shows t
+           join shows s on s.id = t.show_id
+           join episodes e on e.show_id = t.show_id
+           where t.user_id = ?1 and t.status = 'watching' and e.is_special = 0
+             and e.aired_at > ?2 and e.aired_at <= ?3
+           order by e.aired_at, s.name, e.season, e.number, e.id
+           limit ?4`,
+        )
+        .bind(userId, from, until, limit)
+        .all<Omit<DigestEpisode, 'isSpecial'> & { isSpecial: number }>();
+      return results.map((r) => ({ ...r, isSpecial: r.isSpecial === 1 }));
+    },
+
+    /**
+     * Pending New Episode Alerts, Postponement Notices and Weekly Digests due at `now`, oldest first, each with its own User's
      * Linked Chat; leaves out the chats in `skipChats`. An alert of a User
      * with no Linked Chat is not due: it waits for one.
      */
     async due(now: number, limit: number, skipChats: number[] = []): Promise<DueAlert[]> {
       const { results } = await d1
         .prepare(
-          `select a.id, a.kind, a.attempts, l.chat_id as chatId, u.time_zone as timeZone,
+          `select a.id, a.created_at as createdAt, a.kind, a.user_id as userId, u.digest_enabled as digestEnabled,
+             a.attempts, l.chat_id as chatId, u.time_zone as timeZone,
              u.quiet_start as quietStart, u.quiet_end as quietEnd
            from alerts a
            join users u on u.id = a.user_id
            join telegram_links l on l.user_id = a.user_id
-           where a.status = 'pending' and a.kind in ('new_episode', 'postponement')
+           where a.status = 'pending' and a.kind in ('new_episode', 'postponement', 'digest')
              and a.deliver_after <= ?1
              and l.chat_id not in (select value from json_each(?3))
            order by a.deliver_after, a.id limit ?2`,
         )
         .bind(now, limit, JSON.stringify(skipChats))
-        .all<DueAlert>();
-      return results;
+        .all<Omit<DueAlert, 'digestEnabled'> & { digestEnabled: number }>();
+      return results.map((r) => ({ ...r, digestEnabled: r.digestEnabled === 1 }));
     },
 
     /**

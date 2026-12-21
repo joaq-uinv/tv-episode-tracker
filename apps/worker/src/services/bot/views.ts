@@ -9,8 +9,7 @@ import {
   type StatusCode,
 } from '../../security/telegram';
 import type { TrackingService } from '../tracking';
-import { upToTarget } from './alerts';
-import { airDay, dayLabel } from './format';
+import { dayLines, upToTarget } from './alerts';
 import { clip, episodeCode, episodeLine, STATUS_LABEL, STATUS_TAB_LABEL, TEXT } from './messages';
 
 /**
@@ -125,17 +124,15 @@ export async function upcomingView(d: ViewDeps): Promise<View> {
   ]);
   if (episodes.length === 0) return { text: TEXT.upcomingEmpty, keyboard: [] };
   const timeZone = validZone(profile?.timeZone);
-  const lines = [`Próximos ${UPCOMING_DAYS} días:`];
-  let day = '';
-  for (const ep of episodes.slice(0, UPCOMING_MAX)) {
+  const lines = [
+    `Próximos ${UPCOMING_DAYS} días:`,
     // upcoming() only returns Episodes with an air instant.
-    const { key, time } = airDay({ airedAt: ep.airedAt!, airPrecision: ep.airPrecision }, timeZone);
-    if (key !== day) {
-      day = key;
-      lines.push('', `${dayLabel(key, d.now, timeZone)}:`);
-    }
-    lines.push(`   ${time ?? 'Sin hora'} · ${clip(ep.showName, 40)} ${episodeCode(ep)}`);
-  }
+    ...dayLines(
+      episodes.slice(0, UPCOMING_MAX).map((ep) => ({ ...ep, airedAt: ep.airedAt! })),
+      timeZone,
+      d.now,
+    ),
+  ];
   lines.push('', ...more(episodes.length - UPCOMING_MAX, 'capítulos'));
   return { text: fit(lines), keyboard: [] };
 }

@@ -60,7 +60,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] The alert buttons "mark up to here" (`t`) and "list the Batch" (`l`) (spec FR-51, architecture §9).
 - [ ] The single-Episode alert's `[📋 Pendientes de la serie]` button (design §4).
 - [x] Postponement Notices (`detectPostponed`; `deliverAlerts` sends them).
-- [ ] Weekly Digest.
+- [x] Weekly Digest (`weeklyDigest`; `deliverAlerts` sends it).
 - [x] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
 - [ ] Healthchecks.io ping + self-alert after 3 failures; system status in Ajustes.
 - [ ] Measure CPU/subrequests per tick in staging; tune budgets. Check that a metered response body cut off at the tick's deadline rejects with the abort signal's own reason in workerd (the dispatcher counts a body-read cut as out of budget only then; architecture §8).

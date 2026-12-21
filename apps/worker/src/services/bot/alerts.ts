@@ -124,6 +124,52 @@ export function postponementNotice(
   return { text: lines.join('\n') };
 }
 
+/** An Episode in a list by day: /upcoming and the Weekly Digest. */
+export interface DayListEpisode {
+  showName: string;
+  season: number;
+  number: number;
+  isSpecial: boolean;
+  airedAt: number;
+  airPrecision: 'exact' | 'date' | 'none';
+}
+
+/** Lines grouped by day ("Hoy:", "Jueves 18/12:"), one per Episode with its time. */
+export function dayLines(episodes: DayListEpisode[], timeZone: string, now: number): string[] {
+  const tz = zone(timeZone);
+  const lines: string[] = [];
+  let day = '';
+  for (const ep of episodes) {
+    const { key, time } = airDay(ep, tz);
+    if (key !== day) {
+      day = key;
+      lines.push('', `${dayLabel(key, now, tz)}:`);
+    }
+    lines.push(`   ${time ?? 'Sin hora'} · ${clip(ep.showName, 40)} ${episodeCode(ep)}`);
+  }
+  return lines;
+}
+
+/** Episode lines in a Weekly Digest (design §4). */
+export const DIGEST_LINES_MAX = 20;
+
+/**
+ * A Weekly Digest (spec FR-35, design §4): the Episodes of Watching shows
+ * airing in the next 7 days, by day, at most 20 lines, then "+N más en la
+ * app". `total` counts them all. No buttons.
+ */
+export function weeklyDigest(
+  episodes: DayListEpisode[],
+  total: number,
+  timeZone: string,
+  now: number,
+): { text: string } {
+  const shown = episodes.slice(0, DIGEST_LINES_MAX);
+  const lines = ['🗓️ Esta semana en tus series:', ...dayLines(shown, timeZone, now)];
+  if (total > shown.length) lines.push('', `+${total - shown.length} capítulos más en la app.`);
+  return { text: lines.join('\n') };
+}
+
 /** The User's time zone, or UTC if this runtime does not know it. */
 function zone(timeZone: string): string {
   try {
