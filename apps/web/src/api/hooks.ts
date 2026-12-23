@@ -8,7 +8,7 @@ import {
 } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useSnackbar } from '../components/Snackbar';
-import { api, isUnauthorized, newOpId } from './client';
+import { api, ApiError, isUnauthorized, newOpId } from './client';
 import { clearOfflineCache } from './offlineCache';
 import type {
   BacklogShow,
@@ -18,6 +18,7 @@ import type {
   TelegramLink,
   SearchResult,
   ShowDetail,
+  SystemStatus,
   TrackedShowSummary,
   UpcomingEpisode,
   WatchOp,
@@ -34,6 +35,7 @@ export const keys = {
   mark: ['mark'] as const,
   settings: ['settings'] as const,
   telegram: ['telegram'] as const,
+  system: ['system'] as const,
 };
 
 /** The signed-in User; a 401 means "show the sign-in screen". */
@@ -297,3 +299,23 @@ export function useLogout() {
     },
   });
 }
+
+/**
+ * Ajustes → Estado del sistema (spec FR-72), asked only for the Owner
+ * (`enabled`); a 403 all the same (ownership moved) reads as null, which
+ * hides the group. Never kept offline (vite.config.ts caches only the
+ * reading screens' answers).
+ */
+export const useSystemStatus = (enabled: boolean) =>
+  useQuery({
+    queryKey: keys.system,
+    enabled,
+    queryFn: async ({ signal }) => {
+      try {
+        return await api<SystemStatus>('/system/status', { signal });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 403) return null;
+        throw error;
+      }
+    },
+  });

@@ -44,5 +44,13 @@ export function alertsRepository(db: Db) {
         order by e.season, e.number, e.id`);
       return rows.map((r) => ({ ...r, isSpecial: Boolean(r.isSpecial), watched: r.watched === 1 }));
     },
+
+    /** How many of this User's alerts wait to be sent (Ajustes → Estado del sistema). */
+    async pendingCount(userId: UserId): Promise<number> {
+      const [row] = await db.all<{ n: number }>(
+        sql`select count(*) as n from alerts where user_id = ${userId} and status = 'pending'`,
+      );
+      return row?.n ?? 0;
+    },
   };
 }

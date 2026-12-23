@@ -100,7 +100,7 @@ The Owner follows many TV shows and uses Trakt, but Trakt's new-episode notifica
 
 - **FR-70** Every scheduled run pings a dead-man's-switch monitor (Healthchecks.io free tier), which emails the Owner if pings stop.
 - **FR-71** If a job fails 3 consecutive times, the bot sends the Owner a "system problem" message (at most once per hour per job).
-- **FR-72** Settings shows system status: last successful Catalog refresh, last Trakt sync, pending outbox items, recent failures.
+- **FR-72** Settings shows the Owner system status: last successful Catalog refresh, last Trakt sync, pending outbox items, recent failures.
 
 ## 6. Non-functional requirements
 
