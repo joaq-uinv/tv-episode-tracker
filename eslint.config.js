@@ -32,25 +32,22 @@ const MINTER = {
 const RAW_ERROR_MESSAGE =
   'Log an error through describeForLog() or describeError() from security/redact.ts, never raw (architecture §8).';
 const DESCRIBED = 'CallExpression[callee.name=/^describe(Error|ForLog)$/]';
+// An error-like name, as a variable or as a property (outcome.error, r.reason).
+const ERROR_NAME = '/^(e|err|error|cause|reason|message|stack|\\w+Error)$/';
+const CONSOLE = "CallExpression[callee.object.name='console']";
+// Anything under a describeError()/describeForLog() call is fine.
+const NOT_DESCRIBED = `:not(${DESCRIBED} *)`;
 const RAW_ERROR_LOGS = [
-  {
-    selector: `CallExpression[callee.object.name='console'] > *.arguments Identifier[name=/^(e|err|error|cause|reason|\\w+Error)$/]:not(${DESCRIBED} > Identifier, MemberExpression > Identifier.property, Property > Identifier.key)`,
+  ...[`${CONSOLE} > Identifier.arguments`, `${CONSOLE} > *.arguments Identifier`].map((at) => ({
+    selector: `${at}[name=${ERROR_NAME}]:not(MemberExpression > Identifier.property, Property > Identifier.key)${NOT_DESCRIBED}`,
     message: RAW_ERROR_MESSAGE,
-  },
-  {
-    selector:
-      "CallExpression[callee.object.name='console'] > Identifier.arguments[name=/^(e|err|error|cause|reason|\\w+Error)$/]",
-    message: RAW_ERROR_MESSAGE,
-  },
-  {
-    selector:
-      "CallExpression[callee.object.name='console'] > MemberExpression.arguments[property.name=/^(message|stack|cause)$/]",
-    message: RAW_ERROR_MESSAGE,
-  },
-  {
-    selector: `CallExpression[callee.object.name='console'] > *.arguments MemberExpression[property.name=/^(message|stack|cause)$/]`,
-    message: RAW_ERROR_MESSAGE,
-  },
+  })),
+  ...[`${CONSOLE} > MemberExpression.arguments`, `${CONSOLE} > *.arguments MemberExpression`].map(
+    (at) => ({
+      selector: `${at}[property.name=${ERROR_NAME}]${NOT_DESCRIBED}`,
+      message: RAW_ERROR_MESSAGE,
+    }),
+  ),
   {
     selector: "CallExpression > MemberExpression.arguments[object.name='console']",
     message: RAW_ERROR_MESSAGE,

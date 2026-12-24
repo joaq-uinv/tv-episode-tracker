@@ -1,4 +1,4 @@
-import { describeError } from '../../security/redact';
+import { describeError, envSecrets } from '../../security/redact';
 import {
   CatalogDataError,
   CatalogRateLimitError,
@@ -115,7 +115,11 @@ export const catalogRefresh: Step = {
         deferredInARow = 0; // TVmaze answered
         if (++skippedInARow >= MAX_SKIPPED_IN_A_ROW) throw error;
         console.warn(
-          JSON.stringify({ catalogRefresh: 'show skipped', showId, error: describeError(error) }),
+          JSON.stringify({
+            catalogRefresh: 'show skipped',
+            showId,
+            error: describeError(error, envSecrets(ctx.env)),
+          }),
         );
         return undefined;
       }
@@ -123,7 +127,11 @@ export const catalogRefresh: Step = {
       skippedInARow = 0;
       if (++deferredInARow >= MAX_DEFERRED_IN_A_ROW) throw error;
       console.warn(
-        JSON.stringify({ catalogRefresh: 'show deferred', showId, error: describeError(error) }),
+        JSON.stringify({
+          catalogRefresh: 'show deferred',
+          showId,
+          error: describeError(error, envSecrets(ctx.env)),
+        }),
       );
       return 'deferred';
     }

@@ -33,13 +33,17 @@ describe('describeForLog', () => {
     expect(text).toMatch(/\n\s+at .+:\d+:\d+\)?$/m);
   });
 
-  it('puts the root cause’s frames first, and redacts every frame', () => {
-    const root = new TypeError('boom');
-    const outer = new Error('TVmaze sent invalid JSON', { cause: root });
+  it('puts the root cause’s frames first', () => {
+    function makeRootCause() {
+      return new TypeError('boom');
+    }
+    const outer = new Error('TVmaze sent invalid JSON', { cause: makeRootCause() });
     const text = describeForLog(outer, []);
     expect(text.split('\n')[0]).toBe('TypeError: boom <- Error: TVmaze sent invalid JSON');
     const frames = text.split('\n').slice(1);
-    expect(frames.length).toBeGreaterThan(0);
+    expect(frames[0]).toContain('makeRootCause');
+    // The outer error's own frames follow, after the root cause's.
+    expect(frames.slice(1).some((f) => !f.includes('makeRootCause'))).toBe(true);
     expect(frames.length).toBeLessThanOrEqual(12);
   });
 
