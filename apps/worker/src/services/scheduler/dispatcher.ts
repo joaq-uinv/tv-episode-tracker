@@ -1,5 +1,6 @@
 import { createDb, type Db } from '../../db/client';
 import type { Env } from '../../env';
+import { describeError, envSecrets } from '../../security/redact';
 import { createRepositories, type Repositories } from '../../repositories';
 import { jobStateRepository, SELF_ALERT_AFTER } from '../../repositories/jobState';
 import {
@@ -152,7 +153,6 @@ export const SLOW_UNIT_MS = TICK_DEADLINE_MS - FETCH_TIMEOUT_MS;
 export const LOCK_LEASE_MS = 4 * 60_000;
 
 const ONE_QUERY: Cost = { queries: 1 };
-const MAX_ERROR_LENGTH = 500;
 
 type StepRecord = Parameters<ReturnType<typeof jobStateRepository>['saveStep']>[3];
 
@@ -186,7 +186,7 @@ export async function runTick(
     used: budget.used,
   };
   const stepEnv: StepEnv = opts.env ?? {};
-  const secrets = Object.values(stepEnv).filter((v): v is string => typeof v === 'string');
+  const secrets = envSecrets(stepEnv);
 
   const lease = String(startedAt + LOCK_LEASE_MS);
   if (!(await jobs.acquireLock(opts.lockKey, lease, startedAt))) {
@@ -338,34 +338,4 @@ function checkSteps(steps: Step[], lockKey: string, limits: Required<Cost>) {
     }
     names.add(name);
   }
-}
-
-/**
- * An error message to store in `job_state`, best effort: root cause first
- * (Drizzle wraps a failed query around it), without Drizzle's bound
- * parameters, without the given secrets, bot tokens, bearer tokens, URL query
- * values or Healthchecks ping ids, at most 500 characters.
- */
-export function describeError(error: unknown, secrets: string[] = []): string {
-  const chain: string[] = [];
-  for (let e: unknown = error; e !== undefined && e !== null && chain.length < 10;) {
-    const text =
-      e instanceof Error
-        ? `${e.name}: ${e.message}`
-        : typeof e === 'string'
-          ? e
-          : 'non-Error thrown';
-    chain.unshift(text.replace(/\n?params:[\s\S]*$/, ''));
-    e = e instanceof Error ? e.cause : undefined;
-  }
-  let text = chain.join(' <- ');
-  for (const secret of secrets) {
-    if (secret.length >= 8) text = text.split(secret).join('<redacted>');
-  }
-  return text
-    .replace(/bot\d+:[A-Za-z0-9_-]+/g, 'bot<redacted>')
-    .replace(/Bearer\s+\S+/gi, 'Bearer <redacted>')
-    .replace(/([?&][\w.-]+=)[^&\s#]+/g, '$1<redacted>')
-    .replace(/(hc-ping\.com\/)\S+/g, '$1<redacted>')
-    .slice(0, MAX_ERROR_LENGTH);
 }

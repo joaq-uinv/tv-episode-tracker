@@ -1,3 +1,4 @@
+import { describeError } from '../src/security/redact';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { env } from 'cloudflare:workers';
 import { describe, expect, it, vi } from 'vitest';
@@ -12,7 +13,6 @@ import {
   meteredFetch,
 } from '../src/services/scheduler/budget';
 import {
-  describeError,
   LOCK_LEASE_MS,
   runTick,
   SLOW_UNIT_MS,

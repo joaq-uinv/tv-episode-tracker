@@ -24,7 +24,7 @@ async function readError(res: Response): Promise<unknown> {
 
 describe('meteredFetch with workerd', () => {
   it('records that workerd rejects a cut body read with a new error, not the reason', async () => {
-    const signal = AbortSignal.timeout(300);
+    const signal = AbortSignal.timeout(1_000);
     const res = await fetch(url(), { signal });
     const error = await readError(res);
     expect(error).toMatchObject({ name: 'TimeoutError' });
@@ -33,7 +33,7 @@ describe('meteredFetch with workerd', () => {
   });
 
   it('turns a body read cut at the deadline into a time refusal', async () => {
-    const res = await meteredFetch(budgetFor(300))(url());
+    const res = await meteredFetch(budgetFor(1_000))(url());
     const error = await readError(res);
     expect(error).toBeInstanceOf(BudgetExhaustedError);
     expect(budgetCut(error)).toBe('time');

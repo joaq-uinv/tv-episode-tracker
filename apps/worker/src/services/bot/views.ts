@@ -1,3 +1,4 @@
+import { describeError } from '../../security/redact';
 import type { ShowStatus } from '@tet/shared';
 import type { InlineKeyboard } from '../../providers/telegram';
 import type { Repositories, UserId } from '../../repositories';
@@ -205,7 +206,7 @@ export async function showView(d: ViewDeps, showId: number): Promise<View> {
       await d.tracking.detail(d.userId, showId, d.now);
     } catch (error) {
       // The Catalog failed: say so rather than have Telegram redeliver the press.
-      console.warn(error);
+      console.warn(describeError(error));
       return { text: TEXT.tryAgain, keyboard: [[await button(d, '↩️ Estados', 'f', 1)]] };
     }
     show = await d.catalog.show(showId);
