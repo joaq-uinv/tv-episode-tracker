@@ -1,3 +1,4 @@
+import { describeError } from '../src/security/redact';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { env } from 'cloudflare:workers';
 import { describe, expect, it, vi } from 'vitest';
@@ -12,7 +13,6 @@ import {
   meteredFetch,
 } from '../src/services/scheduler/budget';
 import {
-  describeError,
   LOCK_LEASE_MS,
   runTick,
   SLOW_UNIT_MS,
@@ -647,7 +647,8 @@ describe('dispatcher, after review run 3', () => {
     const name = unique('slow-body');
     let clockNow = t0;
     // The headers arrive; the body read outlasts the tick's deadline, and
-    // fails with the reason of the signal the metered fetch passed.
+    // fails as workerd's does: with a new TimeoutError, not the signal's
+    // reason (test/meteredFetch.test.ts).
     const fake: typeof fetch = (_input, init) =>
       Promise.resolve(
         new Response(
@@ -657,7 +658,9 @@ describe('dispatcher, after review run 3', () => {
               return new Promise<void>((resolve) => {
                 signal.addEventListener('abort', () => {
                   clockNow = t0 + TICK_DEADLINE_MS;
-                  controller.error(signal.reason);
+                  controller.error(
+                    new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+                  );
                   resolve();
                 });
               });

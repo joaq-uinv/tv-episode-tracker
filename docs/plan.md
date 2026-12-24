@@ -64,7 +64,9 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] `housekeeping` step: purge expired sessions, WebAuthn challenges, stale `rate_limits` rows, link codes, `telegram_updates`, `applied_ops` (architecture §8).
 - [x] Healthchecks.io ping + self-alert after 3 failures.
 - [x] System status in Ajustes (spec FR-72): jobs, failures, pending alerts; Trakt's last sync and outbox arrive with Phase 2.
-- [ ] Measure CPU/subrequests per tick in staging; tune budgets. Check that a metered response body cut off at the tick's deadline rejects with the abort signal's own reason in workerd (the dispatcher counts a body-read cut as out of budget only then; architecture §8).
+- [x] Check how workerd rejects a metered response body cut off at the tick's deadline: with a new `TimeoutError`, not the signal's reason, so `meteredFetch` now tells that cut apart by which signal fired (architecture §8; `test/meteredFetch.test.ts`).
+- [ ] Measure CPU/subrequests per tick in staging (Workers Logs, on in staging); tune budgets.
+- [ ] An alert whose `sendMessage` Telegram answered 200 but whose body read was cut is sent again (next tick after a deadline cut, after the retry backoff after a network one): decide whether to record it as sent with no message id (architecture §7).
 
 - **Exit**: acceptance criteria 1, 3, 4, 5, 6, 8, 9 from the spec pass in production. Owner uses it daily.
 

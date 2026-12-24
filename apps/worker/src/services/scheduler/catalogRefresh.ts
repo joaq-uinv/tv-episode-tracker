@@ -1,3 +1,4 @@
+import { describeError, envSecrets } from '../../security/redact';
 import {
   CatalogDataError,
   CatalogRateLimitError,
@@ -109,12 +110,16 @@ export const catalogRefresh: Step = {
      * here as a failure: two deferrals in a row, or three skips in a row.
      */
     function handle(error: unknown, showId: number): undefined | 'deferred' {
-      if (budgetCut(error, ctx.budget) || error instanceof CatalogRateLimitError) throw error;
+      if (budgetCut(error) || error instanceof CatalogRateLimitError) throw error;
       if (error instanceof CatalogDataError) {
         deferredInARow = 0; // TVmaze answered
         if (++skippedInARow >= MAX_SKIPPED_IN_A_ROW) throw error;
         console.warn(
-          JSON.stringify({ catalogRefresh: 'show skipped', showId, error: error.message }),
+          JSON.stringify({
+            catalogRefresh: 'show skipped',
+            showId,
+            error: describeError(error, envSecrets(ctx.env)),
+          }),
         );
         return undefined;
       }
@@ -122,7 +127,11 @@ export const catalogRefresh: Step = {
       skippedInARow = 0;
       if (++deferredInARow >= MAX_DEFERRED_IN_A_ROW) throw error;
       console.warn(
-        JSON.stringify({ catalogRefresh: 'show deferred', showId, error: error.message }),
+        JSON.stringify({
+          catalogRefresh: 'show deferred',
+          showId,
+          error: describeError(error, envSecrets(ctx.env)),
+        }),
       );
       return 'deferred';
     }

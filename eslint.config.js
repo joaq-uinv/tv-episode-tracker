@@ -22,6 +22,42 @@ const MINTER = {
  * run them: the scheduler only. Matched by module name, so a sibling re-export
  * (`./housekeeping` in a repositories barrel) is caught.
  */
+/**
+ * Workers Logs keep what is logged (architecture §8): an error, its message
+ * or its stack can carry Drizzle's bound parameters or a secret, so inside a
+ * console call's arguments they must go through describeError() or
+ * describeForLog() (security/redact.ts). Best effort: an aliased console or
+ * an error under another name escapes it.
+ */
+const RAW_ERROR_MESSAGE =
+  'Log an error through describeForLog() or describeError() from security/redact.ts, never raw (architecture §8).';
+const DESCRIBED = 'CallExpression[callee.name=/^describe(Error|ForLog)$/]';
+// An error-like name, as a variable or as a property (outcome.error, r.reason).
+const ERROR_NAME = '/^(e|err|error|cause|reason|message|stack|\\w+Error)$/';
+const CONSOLE = "CallExpression[callee.object.name='console']";
+// Anything under a describeError()/describeForLog() call is fine.
+const NOT_DESCRIBED = `:not(${DESCRIBED} *)`;
+const RAW_ERROR_LOGS = [
+  ...[`${CONSOLE} > Identifier.arguments`, `${CONSOLE} > *.arguments Identifier`].map((at) => ({
+    selector: `${at}[name=${ERROR_NAME}]:not(MemberExpression > Identifier.property, Property > Identifier.key)${NOT_DESCRIBED}`,
+    message: RAW_ERROR_MESSAGE,
+  })),
+  ...[`${CONSOLE} > MemberExpression.arguments`, `${CONSOLE} > *.arguments MemberExpression`].map(
+    (at) => ({
+      selector: `${at}[property.name=${ERROR_NAME}]${NOT_DESCRIBED}`,
+      message: RAW_ERROR_MESSAGE,
+    }),
+  ),
+  {
+    selector: "CallExpression > MemberExpression.arguments[object.name='console']",
+    message: RAW_ERROR_MESSAGE,
+  },
+  {
+    selector: "MemberExpression[object.name='globalThis'][property.name='console']",
+    message: RAW_ERROR_MESSAGE,
+  },
+];
+
 const SCHEDULER_ONLY = {
   regex:
     '(^|/)(housekeeping|catalogRefresh|alertQueue|jobState|detectAired|detectPostponed|deliverAlerts|weeklyDigest)(\\.[jt]s)?$',
@@ -84,6 +120,7 @@ export default tseslint.config(
           selector: 'ImportExpression[source.value=/security/]',
           message: SECURITY_ONLY,
         },
+        ...RAW_ERROR_LOGS,
         {
           selector:
             'ImportExpression[source.value=/housekeeping|catalogRefresh|alertQueue|jobState|detectAired|detectPostponed|deliverAlerts|weeklyDigest/]',
@@ -91,6 +128,11 @@ export default tseslint.config(
         },
       ],
     },
+  },
+  {
+    // The block above leaves src/security/** out; its logs are kept too.
+    files: ['apps/worker/src/security/**/*.ts'],
+    rules: { 'no-restricted-syntax': ['error', ...RAW_ERROR_LOGS] },
   },
   {
     // The scheduler runs the housekeeping step; it still may not mint a UserId.
