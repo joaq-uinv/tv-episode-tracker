@@ -100,7 +100,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 1. Create a Cloudflare account (free) and a GitHub repository.
 2. Create the Telegram bot with @BotFather and keep the token.
 3. Register a Trakt API application (redirect URI = `https://<domain>/api/trakt/oauth/callback`).
-4. Create a Healthchecks.io check (period 5 min, grace 15 min) and store its ping URL as the `HEALTHCHECK_URL` secret.
+4. Create one Healthchecks.io check per environment (period 5 min, grace 15 min) and store each ping URL as that environment's `HEALTHCHECK_URL` secret (README: Healthchecks.io).
 5. Store all secrets with `wrangler secret put` (never in the repo), starting with `BOOTSTRAP_TOKEN` for the first passkey.
 
 ## Open risks to watch

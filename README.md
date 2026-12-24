@@ -30,3 +30,17 @@ Requires Node 22+ and pnpm 10 (`corepack enable`).
 4. In the app: Ajustes → Telegram → Vincular, then send the code to the bot.
 
 Rotating `TELEGRAM_WEBHOOK_SECRET` (re-run step 3) invalidates every button already sent. A new bot token for a different bot restarts Telegram's update ids: clear the `telegram_updates` table first, or its updates are dropped as duplicates until the rows expire.
+
+### Healthchecks.io (per environment)
+
+The scheduled Worker pings a Healthchecks.io check after every tick and pings `/fail` when a job keeps failing (architecture §8, spec FR-70), so the Owner is emailed when ticks stop or break.
+
+1. Create one check per environment (e.g. `tv-tracker-staging`, `tv-tracker-production`): a single check would mask one environment's silence with the other's pings. Schedule: period 5 minutes, grace 15 minutes. Healthchecks.io emails the account's address by default.
+2. Store the check's ping URL (`https://hc-ping.com/<uuid>`) as the `HEALTHCHECK_URL` secret of that environment, either from `apps/worker` with `pnpm exec wrangler secret put HEALTHCHECK_URL --env staging` (logged in to the account that owns the Worker), or in the Cloudflare dashboard: Workers → the environment's Worker → Settings → Variables and Secrets → Add → type Secret.
+3. Within 5 minutes the check shows its first ping; Ajustes → Estado del sistema shows "Healthchecks: Configurado".
+
+The ping URL is a secret: anyone holding it can mark the check up or down. It must be `https` with no query or login, or the Worker refuses it and logs only that. If it leaks, make a new check, replace the secret, then delete the old check. Without the secret, nothing is pinged.
+
+### Logs (staging)
+
+Staging keeps Workers Logs (`apps/worker/wrangler.toml`; free plan: a daily allowance, kept 3 days). In the dashboard: Workers → `tv-episode-tracker-staging` → Observability. Filter `$workers.eventType` = `scheduled` for the ticks: each has the invocation's CPU and wall time and a `{"tick": …}` line with the steps run and the `fetch` calls and queries used. Logged errors are redacted (architecture §8).
