@@ -25,6 +25,8 @@ migrations_dir = "migrations"
 
 [env.staging]
 name = "tv-episode-tracker-staging"
+# Source maps, so logged stack frames name source files and lines.
+upload_source_maps = true
 
 [env.staging.triggers]
 crons = ["*/5 * * * *"]

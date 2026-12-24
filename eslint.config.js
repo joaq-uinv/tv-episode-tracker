@@ -22,6 +22,45 @@ const MINTER = {
  * run them: the scheduler only. Matched by module name, so a sibling re-export
  * (`./housekeeping` in a repositories barrel) is caught.
  */
+/**
+ * Workers Logs keep what is logged (architecture §8): an error, its message
+ * or its stack can carry Drizzle's bound parameters or a secret, so inside a
+ * console call's arguments they must go through describeError() or
+ * describeForLog() (security/redact.ts). Best effort: an aliased console or
+ * an error under another name escapes it.
+ */
+const RAW_ERROR_MESSAGE =
+  'Log an error through describeForLog() or describeError() from security/redact.ts, never raw (architecture §8).';
+const DESCRIBED = 'CallExpression[callee.name=/^describe(Error|ForLog)$/]';
+const RAW_ERROR_LOGS = [
+  {
+    selector: `CallExpression[callee.object.name='console'] > *.arguments Identifier[name=/^(e|err|error|cause|reason|\\w+Error)$/]:not(${DESCRIBED} > Identifier, MemberExpression > Identifier.property, Property > Identifier.key)`,
+    message: RAW_ERROR_MESSAGE,
+  },
+  {
+    selector:
+      "CallExpression[callee.object.name='console'] > Identifier.arguments[name=/^(e|err|error|cause|reason|\\w+Error)$/]",
+    message: RAW_ERROR_MESSAGE,
+  },
+  {
+    selector:
+      "CallExpression[callee.object.name='console'] > MemberExpression.arguments[property.name=/^(message|stack|cause)$/]",
+    message: RAW_ERROR_MESSAGE,
+  },
+  {
+    selector: `CallExpression[callee.object.name='console'] > *.arguments MemberExpression[property.name=/^(message|stack|cause)$/]`,
+    message: RAW_ERROR_MESSAGE,
+  },
+  {
+    selector: "CallExpression > MemberExpression.arguments[object.name='console']",
+    message: RAW_ERROR_MESSAGE,
+  },
+  {
+    selector: "MemberExpression[object.name='globalThis'][property.name='console']",
+    message: RAW_ERROR_MESSAGE,
+  },
+];
+
 const SCHEDULER_ONLY = {
   regex:
     '(^|/)(housekeeping|catalogRefresh|alertQueue|jobState|detectAired|detectPostponed|deliverAlerts|weeklyDigest)(\\.[jt]s)?$',
@@ -84,14 +123,7 @@ export default tseslint.config(
           selector: 'ImportExpression[source.value=/security/]',
           message: SECURITY_ONLY,
         },
-        {
-          // Workers Logs keep what is logged: an error object or its message
-          // can carry Drizzle's bound parameters or a secret.
-          selector:
-            "CallExpression[callee.object.name='console'] > :matches(Identifier, MemberExpression).arguments",
-          message:
-            'Log an error through describeForLog() from security/redact.ts, never raw (architecture §8).',
-        },
+        ...RAW_ERROR_LOGS,
         {
           selector:
             'ImportExpression[source.value=/housekeeping|catalogRefresh|alertQueue|jobState|detectAired|detectPostponed|deliverAlerts|weeklyDigest/]',
@@ -99,6 +131,11 @@ export default tseslint.config(
         },
       ],
     },
+  },
+  {
+    // The block above leaves src/security/** out; its logs are kept too.
+    files: ['apps/worker/src/security/**/*.ts'],
+    rules: { 'no-restricted-syntax': ['error', ...RAW_ERROR_LOGS] },
   },
   {
     // The scheduler runs the housekeeping step; it still may not mint a UserId.

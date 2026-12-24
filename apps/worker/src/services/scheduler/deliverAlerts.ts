@@ -1,4 +1,4 @@
-import { describeError } from '../../security/redact';
+import { describeError, envSecrets } from '../../security/redact';
 import { deliverAfter } from '@tet/shared';
 import { telegramClient, TelegramError, type InlineKeyboard } from '../../providers/telegram';
 import { alertQueueRepository, type AlertEpisode } from '../../repositories/alertQueue';
@@ -182,7 +182,7 @@ export const deliverAlerts: Step = {
         } catch (error) {
           if (budgetCut(error)) throw error;
           const outcome = classify(error);
-          const why = describeError(error);
+          const why = describeError(error, envSecrets(ctx.env));
           if (outcome === 'refused') {
             retriesInARow = 0;
             console.warn(JSON.stringify({ deliverAlerts: 'refused', alertId: alert.id, why }));

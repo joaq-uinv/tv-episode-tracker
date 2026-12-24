@@ -23,7 +23,12 @@ export function describeError(error: unknown, secrets: string[] = []): string {
     chain.unshift(text.replace(/\n?params:[\s\S]*$/, ''));
     e = e instanceof Error ? e.cause : undefined;
   }
-  let text = chain.join(' <- ');
+  return redact(chain.join(' <- '), secrets).slice(0, MAX_ERROR_LENGTH);
+}
+
+/** Strips the given secrets, bot and bearer tokens, URL query values and ping ids. */
+function redact(input: string, secrets: string[]): string {
+  let text = input;
   for (const secret of secrets) {
     if (secret.length >= 8) text = text.split(secret).join('<redacted>');
   }
@@ -31,22 +36,45 @@ export function describeError(error: unknown, secrets: string[] = []): string {
     .replace(/bot\d+:[A-Za-z0-9_-]+/g, 'bot<redacted>')
     .replace(/Bearer\s+\S+/gi, 'Bearer <redacted>')
     .replace(/([?&][\w.-]+=)[^&\s#]+/g, '$1<redacted>')
-    .replace(/(hc-ping\.com\/)\S+/g, '$1<redacted>')
-    .slice(0, MAX_ERROR_LENGTH);
+    .replace(/(hc-ping\.com\/)\S+/g, '$1<redacted>');
+}
+
+/** A V8 frame: "    at fn (file:line:col)" or "    at file:line:col". */
+const FRAME = /^\s+at \S.{0,200}:\d+:\d+\)?$/;
+const MAX_FRAMES = 12;
+
+/**
+ * An error's own stack frames, taken only after its message in the stack
+ * (a message line that looks like a frame, e.g. from a bound parameter, is
+ * never one of them); none when the stack does not start with a one-line
+ * "<name>: " and the message (the name may be the one at construction, as
+ * for a subclass that sets its own afterwards).
+ */
+function framesOf(e: Error): string[] {
+  const stack = typeof e.stack === 'string' ? e.stack : '';
+  const at = e.message ? stack.indexOf(`: ${e.message}`) : stack.indexOf('\n');
+  if (at < 0 || stack.slice(0, at).includes('\n')) return [];
+  const start = e.message ? at + 2 + e.message.length : at;
+  return stack
+    .slice(start)
+    .split('\n')
+    .filter((line) => FRAME.test(line));
 }
 
 /**
- * For console logs: `describeError` plus the stack's own frames (file and
- * line, for debugging), never the stack's header, which repeats the message
- * with Drizzle's bound parameters.
+ * For console logs: `describeError` plus stack frames (file and line, for
+ * debugging): the root cause's first, where a bug usually is, then the outer
+ * error's. Never a stack's header, which repeats the message with Drizzle's
+ * bound parameters; frames get the same redaction and a cap.
  */
 export function describeForLog(error: unknown, secrets: string[] = []): string {
-  const frames =
-    error instanceof Error && typeof error.stack === 'string'
-      ? error.stack
-          .split('\n')
-          .filter((line) => /^\s+at /.test(line))
-          .slice(0, 10)
-      : [];
-  return [describeError(error, secrets), ...frames].join('\n');
+  let root: unknown = error;
+  for (let depth = 0; root instanceof Error && root.cause instanceof Error && depth < 10; depth++) {
+    root = root.cause;
+  }
+  const frames = [
+    ...(root instanceof Error ? framesOf(root) : []),
+    ...(root !== error && error instanceof Error ? framesOf(error) : []),
+  ].slice(0, MAX_FRAMES);
+  return [describeError(error, secrets), ...frames.map((f) => redact(f, secrets))].join('\n');
 }
