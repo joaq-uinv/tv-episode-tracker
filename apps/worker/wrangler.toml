@@ -29,6 +29,15 @@ name = "tv-episode-tracker-staging"
 [env.staging.triggers]
 crons = ["*/5 * * * *"]
 
+# Workers Logs (free plan: a daily event allowance, 3 days kept): each
+# invocation's CPU and wall time next to the tick's own log line, to tune the
+# dispatcher's budget (architecture §8). Query strings (catalog searches) are
+# left out.
+[env.staging.observability]
+enabled = true
+head_sampling_rate = 1
+redact_query_string = true
+
 [[env.staging.d1_databases]]
 binding = "DB"
 database_name = "tet-staging"

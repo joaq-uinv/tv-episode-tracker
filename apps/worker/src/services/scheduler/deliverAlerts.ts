@@ -179,7 +179,7 @@ export const deliverAlerts: Step = {
           messageId = await telegram.sendMessage(alert.chatId, message.text, message.keyboard);
           retriesInARow = 0;
         } catch (error) {
-          if (budgetCut(error, ctx.budget)) throw error;
+          if (budgetCut(error)) throw error;
           const outcome = classify(error);
           const why = error instanceof Error ? error.message : String(error);
           if (outcome === 'refused') {

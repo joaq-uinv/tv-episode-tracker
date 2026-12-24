@@ -245,7 +245,7 @@ export async function runTick(
 
         let bucket: string[];
         let record: StepRecord;
-        const cut = outcome.ok ? null : budgetCut(outcome.error, budget);
+        const cut = outcome.ok ? null : budgetCut(outcome.error);
         if (outcome.ok) {
           bucket = result.ran;
           const complete = outcome.cursor === null;
@@ -313,16 +313,13 @@ export async function runTick(
 /**
  * Which budget limit cut `error` short, if any, looking through its causes
  * (Drizzle and the API clients wrap errors): a refusal by the budget, or a
- * metered request (or the read of its body) aborted at the tick's deadline.
+ * metered request (or the read of its body) aborted at the tick's deadline,
+ * which `meteredFetch` turns into a refusal.
  */
-export function budgetCut(error: unknown, budget: Budget): BudgetExhaustedError['resource'] | null {
+export function budgetCut(error: unknown): BudgetExhaustedError['resource'] | null {
   let e: unknown = error;
   for (let depth = 0; typeof e === 'object' && e !== null && depth < 10; depth++) {
     if (e instanceof BudgetExhaustedError) return e.resource;
-    // A metered fetch's deadline signal also cancels the read of its body,
-    // after the fetch returned: that read rejects with the signal's own
-    // reason object. That workerd does so is unverified: see the plan.
-    if (budget.isDeadlineCut(e)) return 'time';
     e = (e as { cause?: unknown }).cause;
   }
   return null;
