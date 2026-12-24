@@ -1,4 +1,4 @@
-import { describeError, envSecrets } from '../security/redact';
+import { describeForLog, envSecrets } from '../security/redact';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { telegramClient, TelegramError } from '../providers/telegram';
@@ -67,13 +67,13 @@ telegram.post('/webhook', bodyLimit({ maxSize: 64 * 1024 }), async (c) => {
   } catch (error) {
     if (permanent(error)) {
       // Retrying cannot help (e.g. the User blocked the bot): acknowledge.
-      console.warn(describeError(error, envSecrets(c.env)));
+      console.warn(describeForLog(error, envSecrets(c.env)));
       return c.body(null, 200);
     }
     try {
       await updates.release(update.update_id);
     } catch (releaseError) {
-      console.error(describeError(releaseError, envSecrets(c.env)));
+      console.error(describeForLog(releaseError, envSecrets(c.env)));
     }
     throw error;
   }

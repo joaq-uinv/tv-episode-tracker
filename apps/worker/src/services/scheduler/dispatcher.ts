@@ -1,6 +1,6 @@
 import { createDb, type Db } from '../../db/client';
 import type { Env } from '../../env';
-import { describeError, envSecrets } from '../../security/redact';
+import { describeError, describeForLog, envSecrets } from '../../security/redact';
 import { createRepositories, type Repositories } from '../../repositories';
 import { jobStateRepository, SELF_ALERT_AFTER } from '../../repositories/jobState';
 import {
@@ -304,7 +304,7 @@ export async function runTick(
       await jobs.releaseLock(opts.lockKey, lease);
     } catch (error) {
       // Never hide the tick's own outcome; the lease expires anyway.
-      console.error('dispatcher: could not release the lock', describeError(error, secrets));
+      console.error('dispatcher: could not release the lock', describeForLog(error, secrets));
     }
   }
   return result;

@@ -34,3 +34,19 @@ export function describeError(error: unknown, secrets: string[] = []): string {
     .replace(/(hc-ping\.com\/)\S+/g, '$1<redacted>')
     .slice(0, MAX_ERROR_LENGTH);
 }
+
+/**
+ * For console logs: `describeError` plus the stack's own frames (file and
+ * line, for debugging), never the stack's header, which repeats the message
+ * with Drizzle's bound parameters.
+ */
+export function describeForLog(error: unknown, secrets: string[] = []): string {
+  const frames =
+    error instanceof Error && typeof error.stack === 'string'
+      ? error.stack
+          .split('\n')
+          .filter((line) => /^\s+at /.test(line))
+          .slice(0, 10)
+      : [];
+  return [describeError(error, secrets), ...frames].join('\n');
+}

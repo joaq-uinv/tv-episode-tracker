@@ -85,6 +85,14 @@ export default tseslint.config(
           message: SECURITY_ONLY,
         },
         {
+          // Workers Logs keep what is logged: an error object or its message
+          // can carry Drizzle's bound parameters or a secret.
+          selector:
+            "CallExpression[callee.object.name='console'] > :matches(Identifier, MemberExpression).arguments",
+          message:
+            'Log an error through describeForLog() from security/redact.ts, never raw (architecture §8).',
+        },
+        {
           selector:
             'ImportExpression[source.value=/housekeeping|catalogRefresh|alertQueue|jobState|detectAired|detectPostponed|deliverAlerts|weeklyDigest/]',
           message: SCHEDULER_ONLY.message,

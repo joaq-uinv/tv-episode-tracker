@@ -7,7 +7,7 @@ import { telegram } from './http/telegram';
 import { tracking } from './http/tracking';
 import { CatalogUnavailableError } from './providers/catalog';
 import { pingHealthcheck, tickHealth } from './providers/healthchecks';
-import { describeError, envSecrets } from './security/redact';
+import { describeForLog, envSecrets } from './security/redact';
 import { DEFAULT_LIMITS, runTick } from './services/scheduler/dispatcher';
 import { STEPS } from './services/scheduler/steps';
 import { apiSecurityHeaders, sameOrigin } from './security/webHardening';
@@ -36,7 +36,7 @@ app.onError((error, c) => {
     return c.json({ error: 'catalog_unavailable' }, 503);
   }
   // Redacted: Drizzle's message carries the query's parameters.
-  console.error(describeError(error, envSecrets(c.env)));
+  console.error(describeForLog(error, envSecrets(c.env)));
   return c.json({ error: 'internal' }, 500);
 });
 
@@ -60,7 +60,7 @@ export default {
       });
     } catch (error) {
       // Logged redacted: Drizzle's message carries the query's parameters.
-      console.error('dispatcher: tick failed', describeError(error, envSecrets(stepEnv)));
+      console.error('dispatcher: tick failed', describeForLog(error, envSecrets(stepEnv)));
       await pingHealthcheck(env.HEALTHCHECK_URL, true);
       // No cause on purpose: the runtime would log the unredacted original.
       // eslint-disable-next-line preserve-caught-error
