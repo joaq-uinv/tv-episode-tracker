@@ -33,14 +33,14 @@ Rotating `TELEGRAM_WEBHOOK_SECRET` (re-run step 3) invalidates every button alre
 
 ### Healthchecks.io (per environment)
 
-The scheduled Worker pings a Healthchecks.io check after every tick and pings `/fail` when a job keeps failing (architecture §8, spec FR-70), so the Owner is emailed when ticks stop or break.
+The scheduled Worker pings a Healthchecks.io check after every tick. It pings `/fail` instead when a job has failed 3 times in a row, or at once when a tick itself throws (architecture §8, spec FR-70), so the Owner is emailed when ticks stop or break.
 
-1. Create one check per environment (e.g. `tv-tracker-staging`, `tv-tracker-production`): a single check would mask one environment's silence with the other's pings. Schedule: period 5 minutes, grace 15 minutes. Healthchecks.io emails the account's address by default.
-2. Store the check's ping URL (`https://hc-ping.com/<uuid>`) as the `HEALTHCHECK_URL` secret of that environment, either from `apps/worker` with `pnpm exec wrangler secret put HEALTHCHECK_URL --env staging` (logged in to the account that owns the Worker), or in the Cloudflare dashboard: Workers → the environment's Worker → Settings → Variables and Secrets → Add → type Secret.
-3. Within 5 minutes the check shows its first ping; Ajustes → Estado del sistema shows "Healthchecks: Configurado".
+1. Create one check per deployed environment (e.g. `tv-tracker-staging`, later `tv-tracker-production` once production is deployed): a single check would mask one environment's silence with the other's pings. Schedule: period 5 minutes, grace 15 minutes. Healthchecks.io emails the account's address by default.
+2. Store the check's ping URL (`https://hc-ping.com/<uuid>`) as that environment's `HEALTHCHECK_URL` secret, either from `apps/worker` with `pnpm exec wrangler secret put HEALTHCHECK_URL --env <env>` (logged in to the account that owns the Worker), or in the Cloudflare dashboard: Workers → the environment's Worker → Settings → Variables and Secrets → Add → type Secret → Deploy.
+3. Confirm on the check's page that its first ping arrives within about 5 minutes. Ajustes → Estado del sistema showing "Healthchecks: Configurado" only means the secret exists, not that pings arrive. If none arrives, check the URL; on staging, the logs say why it was refused.
 
-The ping URL is a secret: anyone holding it can mark the check up or down. It must be `https` with no query or login, or the Worker refuses it and logs only that. If it leaks, make a new check, replace the secret, then delete the old check. Without the secret, nothing is pinged.
+The ping URL is a secret: anyone holding it can mark the check up or down. It must be an `https` URL with no query, fragment or login, or the Worker refuses it and logs only that. If it leaks, make a new check with the same schedule (step 1), replace the secret, then delete the old check. Without the secret, nothing is pinged.
 
 ### Logs (staging)
 
-Staging keeps Workers Logs (`apps/worker/wrangler.toml`; free plan: a daily allowance, kept 3 days). In the dashboard: Workers → `tv-episode-tracker-staging` → Observability. Filter `$workers.eventType` = `scheduled` for the ticks: each has the invocation's CPU and wall time and a `{"tick": …}` line with the steps run and the `fetch` calls and queries used. Logged errors are redacted (architecture §8).
+Staging keeps Workers Logs (`apps/worker/wrangler.toml`; free plan: a daily allowance, kept 3 days); production has none. In the dashboard: Workers → `tv-episode-tracker-staging` → Observability. Filter `$workers.eventType` = `scheduled` for the ticks: each invocation shows its CPU and wall time; a completed tick also logs a `{"tick": …}` line with the steps run and the `fetch` calls and queries used, and a failed one logs `dispatcher: tick failed` instead (a tick killed for exceeding the CPU limit logs neither). Logged errors are redacted (architecture §8).
