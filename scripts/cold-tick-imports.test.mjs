@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -25,9 +24,10 @@ const forbidden = (name) => FORBIDDEN.some((re) => re.test(name));
 const isFunctionLike = (node) => ts.isFunctionLike(node) || ts.isClassStaticBlockDeclaration(node);
 
 /**
- * The module specifiers a file evaluates when it is evaluated: value
- * imports and re-exports (not type-only ones), and `import()` calls outside
- * any function (those run at load too).
+ * The module specifiers a file evaluates when it is evaluated: imports and
+ * re-exports (except `import type` and `export type`), and `import()` calls
+ * outside any function (those run at load too). An `import()` inside a
+ * function that is itself called at load is not seen.
  */
 export function loadTimeImports(source, fileName = 'module.ts') {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
@@ -35,16 +35,9 @@ export function loadTimeImports(source, fileName = 'module.ts') {
   const text = (node) => (ts.isStringLiteral(node) ? node.text : null);
   for (const st of file.statements) {
     if (ts.isImportDeclaration(st)) {
-      const clause = st.importClause;
-      const typeOnly =
-        clause?.isTypeOnly ||
-        (clause &&
-          !clause.name &&
-          clause.namedBindings &&
-          ts.isNamedImports(clause.namedBindings) &&
-          clause.namedBindings.elements.length > 0 &&
-          clause.namedBindings.elements.every((e) => e.isTypeOnly));
-      if (!typeOnly) specs.push(text(st.moduleSpecifier));
+      // Only `import type` is erased: with verbatimModuleSyntax (tsconfig.base.json),
+      // `import { type X } from` stays as a side-effect import and loads the module.
+      if (!st.importClause?.isTypeOnly) specs.push(text(st.moduleSpecifier));
     } else if (ts.isExportDeclaration(st) && st.moduleSpecifier && !st.isTypeOnly) {
       specs.push(text(st.moduleSpecifier));
     }
@@ -94,37 +87,70 @@ function reachedFrom(entry) {
     for (const spec of loadTimeImports(readFileSync(file, 'utf8'), file)) {
       const local = resolveLocal(file, spec);
       if (local) queue.push(local);
-      else if (!packages.has(spec)) packages.set(spec, file.slice(ROOT.length + 1));
+      else if (!packages.has(spec)) packages.set(spec, file);
     }
   }
   return { files, packages };
 }
 
-/** Runtime dependencies of an installed package, as the Worker resolves it. */
-function dependenciesOf(name) {
-  if (name.startsWith('node:') || name.startsWith('cloudflare:')) return [];
-  const require = createRequire(join(WORKER, 'package.json'));
-  let dir;
-  try {
-    dir = dirname(require.resolve(`${name}/package.json`));
-  } catch {
-    return [];
+/**
+ * The directory of an installed package as Node resolves it from `fromDir`:
+ * the first `node_modules/<name>` up the tree (pnpm links each package's own
+ * dependencies next to it). Read from the filesystem, not `require.resolve`,
+ * which refuses `package.json` when a package's `exports` hides it.
+ */
+function packageDir(name, fromDir) {
+  for (let dir = fromDir; ; dir = dirname(dir)) {
+    const candidate = join(dir, 'node_modules', name, 'package.json');
+    if (existsSync(candidate)) return realpathSync(dirname(candidate));
+    if (dirname(dir) === dir) return null;
   }
-  const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-  return Object.keys(pkg.dependencies ?? {});
 }
+
+/**
+ * Every package a package can load, transitively: its dependencies,
+ * optional dependencies and peer dependencies. A package that cannot be
+ * found fails the test, unless it is an optional or peer dependency that is
+ * not installed (then it cannot be loaded either).
+ */
+function closureOf(name, fromDir, seen = new Map()) {
+  const dir = packageDir(name, fromDir);
+  if (!dir) throw new Error(`cannot find package ${name} from ${fromDir}`);
+  if (seen.has(dir)) return seen;
+  seen.set(dir, name);
+  const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+  for (const dep of Object.keys(pkg.dependencies ?? {})) closureOf(dep, dir, seen);
+  const maybe = { ...pkg.peerDependencies, ...pkg.optionalDependencies };
+  for (const dep of Object.keys(maybe)) {
+    if (packageDir(dep, dir)) closureOf(dep, dir, seen);
+  }
+  return seen;
+}
+
+const isBuiltin = (spec) => /^(node|cloudflare):/.test(spec);
 
 test('the scheduled entry reaches no Zod, WebAuthn or Hono at load', () => {
   const { files, packages } = reachedFrom(ENTRY);
   assert.ok(files.size > 10, 'the walk found the entry’s modules');
   const direct = [...packages].filter(([spec]) => forbidden(spec));
   assert.deepEqual(direct, []);
-  const viaDependency = [...new Set([...packages.keys()].map(packageOf))].flatMap((name) =>
-    dependenciesOf(name)
-      .filter(forbidden)
-      .map((dep) => `${name} → ${dep}`),
-  );
+  const viaDependency = [];
+  for (const [spec, from] of packages) {
+    if (isBuiltin(spec)) continue;
+    const name = packageOf(spec);
+    for (const dep of closureOf(name, dirname(from)).values()) {
+      if (dep !== name && forbidden(dep)) viaDependency.push(`${name} → ${dep}`);
+    }
+  }
   assert.deepEqual(viaDependency, []);
+});
+
+test('the dependency closure finds packages that load Zod or Hono', () => {
+  const api = closureOf('@simplewebauthn/server', WORKER);
+  assert.ok(api.size > 3, 'transitive dependencies are walked');
+  const drizzle = [...closureOf('drizzle-orm', WORKER).values()];
+  assert.ok(drizzle.includes('drizzle-orm'));
+  assert.throws(() => closureOf('no-such-package-here', WORKER), /cannot find package/);
 });
 
 test('the walk sees the HTTP API when it is imported statically', () => {
@@ -146,7 +172,7 @@ test('loadTimeImports reads what a module evaluates, and only that', () => {
     "import './side-effect';",
     "const eager = import('./eager');",
     "import type { T } from './type-only';",
-    "import { type U } from './type-only-named';",
+    "import { type U } from './type-named-still-loads';",
     "export type { V } from './type-only-export';",
     "async function later() { return import('./lazy'); }",
     "const handler = { fetch: async () => (await import('./lazy-too')).x };",
@@ -160,6 +186,7 @@ test('loadTimeImports reads what a module evaluates, and only that', () => {
     './eager',
     './f',
     './side-effect',
+    './type-named-still-loads',
     'zod',
   ]);
 });
