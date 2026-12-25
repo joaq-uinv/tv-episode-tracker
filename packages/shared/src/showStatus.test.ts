@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { isAlertable, showStatusSchema } from './showStatus';
+import { isAlertable, isShowStatus } from './showStatus';
 
 describe('showStatus', () => {
   it('accepts the four Show Statuses and rejects anything else', () => {
     for (const status of ['watching', 'plan_to_watch', 'paused', 'dropped']) {
-      expect(showStatusSchema.parse(status)).toBe(status);
+      expect(isShowStatus(status)).toBe(true);
     }
-    expect(showStatusSchema.safeParse('following').success).toBe(false);
+    for (const other of ['following', '', undefined, null, 1])
+      expect(isShowStatus(other)).toBe(false);
   });
 
   it('treats only Watching as alertable', () => {

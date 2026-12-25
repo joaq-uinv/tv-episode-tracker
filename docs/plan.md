@@ -65,7 +65,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Healthchecks.io ping + self-alert after 3 failures.
 - [x] System status in Ajustes (spec FR-72): jobs, failures, pending alerts; Trakt's last sync and outbox arrive with Phase 2.
 - [x] Check how workerd rejects a metered response body cut off at the tick's deadline: with a new `TimeoutError`, not the signal's reason, so `meteredFetch` now tells that cut apart by which signal fired (architecture §8; `test/meteredFetch.test.ts`).
-- [ ] Measure CPU/subrequests per tick in staging (Workers Logs, on in staging); tune budgets.
+- [ ] Measure CPU/subrequests per tick in staging (Workers Logs, on in staging); tune budgets. First measure: calls and queries far within budget; CPU 12–27 ms over the 10 ms limit, all ticks `ok`; start-up cut for cron ticks (architecture §8). Measure again after that deploy; if CPU stays over 10 ms, record the risk as accepted or move to Workers Paid.
 - [ ] An alert whose `sendMessage` Telegram answered 200 but whose body read was cut is sent again (next tick after a deadline cut, after the retry backoff after a network one): decide whether to record it as sent with no message id (architecture §7).
 
 - **Exit**: acceptance criteria 1, 3, 4, 5, 6, 8, 9 from the spec pass in production. Owner uses it daily.
