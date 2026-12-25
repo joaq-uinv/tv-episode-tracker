@@ -1,5 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { builtinModules } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +32,8 @@ const SHARED = join(ROOT, 'packages/shared/src');
 const FORBIDDEN = [/^zod(\/|$)/, /^@simplewebauthn\//, /^hono(\/|$)/];
 const forbidden = (name) => FORBIDDEN.some((re) => re.test(name));
 
-const isFunctionLike = (node) => ts.isFunctionLike(node) || ts.isClassStaticBlockDeclaration(node);
+// A class `static {}` block runs at load, so it is not counted as a function.
+const isFunctionLike = (node) => ts.isFunctionLike(node);
 
 /**
  * The module specifiers a file evaluates when it is evaluated: imports and
@@ -117,9 +129,13 @@ function closureOf(name, fromDir, seen = new Map()) {
   const dir = packageDir(name, fromDir);
   if (!dir) throw new Error(`cannot find package ${name} from ${fromDir}`);
   if (seen.has(dir)) return seen;
-  seen.set(dir, name);
   const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-  for (const dep of Object.keys(pkg.dependencies ?? {})) closureOf(dep, dir, seen);
+  // The installed package's own name: an npm alias ("x": "npm:zod@4") is still zod.
+  seen.set(dir, pkg.name ?? name);
+  const optional = pkg.optionalDependencies ?? {};
+  for (const dep of Object.keys(pkg.dependencies ?? {})) {
+    if (!(dep in optional)) closureOf(dep, dir, seen);
+  }
   const maybe = { ...pkg.peerDependencies, ...pkg.optionalDependencies };
   for (const dep of Object.keys(maybe)) {
     if (packageDir(dep, dir)) closureOf(dep, dir, seen);
@@ -127,7 +143,7 @@ function closureOf(name, fromDir, seen = new Map()) {
   return seen;
 }
 
-const isBuiltin = (spec) => /^(node|cloudflare):/.test(spec);
+const isBuiltin = (spec) => /^(node|cloudflare):/.test(spec) || builtinModules.includes(spec);
 
 test('the scheduled entry reaches no Zod, WebAuthn or Hono at load', () => {
   const { files, packages } = reachedFrom(ENTRY);
@@ -145,12 +161,78 @@ test('the scheduled entry reaches no Zod, WebAuthn or Hono at load', () => {
   assert.deepEqual(viaDependency, []);
 });
 
-test('the dependency closure finds packages that load Zod or Hono', () => {
-  const api = closureOf('@simplewebauthn/server', WORKER);
-  assert.ok(api.size > 3, 'transitive dependencies are walked');
-  const drizzle = [...closureOf('drizzle-orm', WORKER).values()];
-  assert.ok(drizzle.includes('drizzle-orm'));
-  assert.throws(() => closureOf('no-such-package-here', WORKER), /cannot find package/);
+/**
+ * Lays out packages as pnpm does: each package in its own directory, its
+ * dependencies linked in its own node_modules. `layout` maps a directory name
+ * to its package.json and the names linked next to it; `app` links `top`.
+ */
+function fixture(layout) {
+  const root = mkdtempSync(join(tmpdir(), 'cold-tick-'));
+  const store = join(root, 'store');
+  for (const [dir, { pkg }] of Object.entries(layout)) {
+    mkdirSync(join(store, dir), { recursive: true });
+    writeFileSync(join(store, dir, 'package.json'), JSON.stringify(pkg));
+  }
+  const link = (from, as, dir) => {
+    mkdirSync(dirname(join(from, 'node_modules', as)), { recursive: true });
+    symlinkSync(join(store, dir), join(from, 'node_modules', as), 'dir');
+  };
+  for (const [dir, { links = {} }] of Object.entries(layout)) {
+    for (const [as, target] of Object.entries(links)) link(join(store, dir), as, target);
+  }
+  const app = join(root, 'app');
+  mkdirSync(app);
+  link(app, 'top', 'top');
+  return { app, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+const names = (closure) => [...closure.values()].sort();
+
+test('the dependency closure walks dependencies transitively, peers and aliases', (t) => {
+  const { app, cleanup } = fixture({
+    top: {
+      pkg: { name: 'top', exports: { '.': './i.js' }, dependencies: { mid: '*' } },
+      links: { mid: 'mid' },
+    },
+    mid: {
+      pkg: { name: 'mid', peerDependencies: { zod: '*' }, dependencies: { aliased: 'npm:hono@4' } },
+      links: { zod: 'zod', aliased: 'hono' },
+    },
+    zod: { pkg: { name: 'zod' } },
+    hono: { pkg: { name: 'hono' } },
+  });
+  t.after(cleanup);
+  assert.deepEqual(names(closureOf('top', app)), ['hono', 'mid', 'top', 'zod']);
+});
+
+test('the dependency closure walks installed optional dependencies', (t) => {
+  const { app, cleanup } = fixture({
+    top: { pkg: { name: 'top', optionalDependencies: { zod: '*' } }, links: { zod: 'zod' } },
+    zod: { pkg: { name: 'zod' } },
+  });
+  t.after(cleanup);
+  assert.deepEqual(names(closureOf('top', app)), ['top', 'zod']);
+});
+
+test('the dependency closure skips absent optional and peer dependencies, fails on others', (t) => {
+  const { app, cleanup } = fixture({
+    top: {
+      pkg: {
+        name: 'top',
+        dependencies: { 'only-on-mac': '*' },
+        optionalDependencies: { 'only-on-mac': '*' },
+        peerDependencies: { zod: '*' },
+      },
+    },
+  });
+  t.after(cleanup);
+  assert.deepEqual(names(closureOf('top', app)), ['top']);
+  assert.throws(() => closureOf('no-such-package-here', app), /cannot find package/);
+});
+
+test('builtins are not packages', () => {
+  assert.ok(isBuiltin('crypto') && isBuiltin('node:crypto') && isBuiltin('cloudflare:workers'));
+  assert.ok(!isBuiltin('zod'));
 });
 
 test('the walk sees the HTTP API when it is imported statically', () => {
@@ -177,6 +259,7 @@ test('loadTimeImports reads what a module evaluates, and only that', () => {
     "async function later() { return import('./lazy'); }",
     "const handler = { fetch: async () => (await import('./lazy-too')).x };",
     'const s = "import { y } from \'./in-a-string\'";',
+    "class K { static { void import('./static-block'); } }",
   ].join('\n');
   assert.deepEqual(loadTimeImports(src).sort(), [
     '../e',
@@ -186,6 +269,7 @@ test('loadTimeImports reads what a module evaluates, and only that', () => {
     './eager',
     './f',
     './side-effect',
+    './static-block',
     './type-named-still-loads',
     'zod',
   ]);
