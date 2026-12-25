@@ -11,8 +11,8 @@ import { apiSecurityHeaders, sameOrigin } from '../security/webHardening';
 /**
  * The HTTP API (architecture §6). Loaded by the fetch handler on first use
  * only (src/index.ts), so a cold scheduled tick never evaluates the routes'
- * libraries (Zod, WebAuthn): that start-up CPU counts against the tick's
- * 10 ms (architecture §8).
+ * libraries (Zod, WebAuthn), in case start-up CPU counts against the tick's
+ * 10 ms (to confirm in staging: architecture §8).
  */
 /** Public routes that authenticate without a browser Origin: the webhook has its own secret. */
 const ORIGIN_EXEMPT = ['/api/telegram/webhook'];
