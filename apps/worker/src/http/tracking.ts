@@ -1,7 +1,9 @@
-import { showStatusSchema } from '@tet/shared';
+import { SHOW_STATUSES } from '@tet/shared';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { createApp, readJson, requireUser } from './app';
+
+const showStatusSchema = z.enum(SHOW_STATUSES);
 
 /** Catalog search, Tracked Shows, Backlog, Upcoming and Watch States (architecture §6). */
 export const tracking = createApp();
