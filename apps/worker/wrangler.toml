@@ -52,6 +52,11 @@ name = "tv-episode-tracker"
 [env.production.triggers]
 crons = ["*/5 * * * *"]
 
+# No Workers Logs in production, stated explicitly: they would keep request
+# details (query strings included) that staging redacts (README: Logs).
+[env.production.observability]
+enabled = false
+
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "tet-production"

@@ -12,7 +12,8 @@
  *
  * Use the same two values stored with `wrangler secret put`. The token and
  * the secret are read from the environment, never from arguments, so they
- * stay out of `ps` listings. Pending updates are dropped.
+ * stay out of `ps` listings. Setting the webhook drops pending updates;
+ * --info changes nothing.
  */
 const [base] = process.argv.slice(2);
 const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -23,8 +24,16 @@ if (base === '--info') {
     console.error('Usage: TELEGRAM_BOT_TOKEN=… node scripts/telegram-webhook.mjs --info');
     process.exit(2);
   }
-  const res = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
-  const body = await res.json();
+  let res;
+  let body;
+  try {
+    res = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
+    body = await res.json();
+  } catch {
+    // No error detail: it could quote the request URL, which holds the token.
+    console.error('getWebhookInfo failed: Telegram could not be reached or answered no JSON.');
+    process.exit(1);
+  }
   if (!body.ok) {
     console.error(`getWebhookInfo failed: ${body.description ?? res.status}`);
     process.exit(1);
@@ -34,6 +43,7 @@ if (base === '--info') {
   const when = (s) => (s ? new Date(s * 1000).toISOString() : 'never');
   console.log(`Webhook URL: ${info.url || '(none: the bot receives nothing)'}`);
   console.log(`Pending updates: ${info.pending_update_count ?? 0}`);
+  // Telegram keeps the last error after later deliveries succeed: check its date.
   console.log(
     `Last delivery error: ${info.last_error_message ?? 'none'} (${when(info.last_error_date)})`,
   );

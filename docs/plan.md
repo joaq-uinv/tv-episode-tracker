@@ -1,6 +1,6 @@
 # Delivery Plan — TV Episode Tracker
 
-Status: agreed · Last updated: 2026-12-19
+Status: agreed · Last updated: 2026-12-26
 Inputs: [`spec.md`](spec.md), [`architecture.md`](architecture.md), [`design.md`](design.md), [`adr/`](adr/).
 
 Approach: vertical slices, test-first for domain rules and isolation. Each phase ends deployable. Estimates assume one developer part-time and are indicative.
@@ -69,9 +69,9 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] An alert whose `sendMessage` Telegram answered 200 but whose body read was cut is sent again (next tick after a deadline cut, after the retry backoff after a network one). Decided (Owner, 2026-12-26): keep the resend. Recording it as sent with no message id would read as "told the User nothing" (no Postponement Notice, a re-alert if it moves), so it would need a new marker; the case is rare and a duplicate is harmless.
 
 ### 1f. Production
-- [x] Manual production deploy: `.github/workflows/deploy-production.yml` (run by hand on `main`, in the GitHub environment `production`; migrations, then the Worker and PWA).
-- [ ] Owner: GitHub environment `production` (deployment branches: `main` only; required reviewer: the Owner; secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`), then the first deploy (README: Production).
-- [ ] Owner: production secrets (`BOOTSTRAP_TOKEN` for the first passkey, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `HEALTHCHECK_URL` from a production check). The current bot moves to production; staging gets a new bot of its own (one webhook per bot).
+- [x] Manual production deploy: `.github/workflows/deploy-production.yml` (run by hand on `main`, in the GitHub environment `production`; only the tip of `main`, once staging deployed it and the checks pass again; migrations, then the Worker and PWA).
+- [ ] Owner: GitHub environment `production`, set up before the first run (deployment branches: `main` only; required reviewer: the Owner; secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`), then the first deploy (README: Production).
+- [ ] Owner: production secrets (`BOOTSTRAP_TOKEN` for the first passkey, `HEALTHCHECK_URL` from a production check) and the bot: the current bot moves to production and staging gets a new bot of its own, in the order of README: Moving a bot to another environment (staging first, so no Alert goes out twice; each environment's webhook secret generated fresh, never shared).
 - [ ] Walk the MVP acceptance criteria (spec §7: 1, 3, 4, 5, 6, 8, 9) in production; criterion 4's "on Trakt" part comes with Phase 2.
 - **Exit**: acceptance criteria 1, 3, 4, 5, 6, 8, 9 from the spec pass in production. Owner uses it daily.
 
