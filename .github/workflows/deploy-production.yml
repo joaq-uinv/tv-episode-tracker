@@ -1,0 +1,40 @@
+name: Deploy production
+
+# Production is deployed by hand: Actions → "Deploy production" → Run workflow,
+# on `main`. The job enters the GitHub environment `production`, which the
+# Owner sets up to deploy only from `main` and to wait for their approval
+# (README: Production). Every commit on `main` passed the CI job `check`
+# (ruleset "Protect main", ADR 0006); deploy a commit staging already runs.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One production deploy at a time, never cancelled: it may be applying migrations.
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy-production:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @tet/web build
+      - run: pnpm --filter @tet/worker exec wrangler d1 migrations apply DB --env production --remote
+      - run: pnpm --filter @tet/worker exec wrangler deploy --env production
