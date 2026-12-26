@@ -145,20 +145,24 @@ function closureOf(name, fromDir, seen = new Map()) {
 
 const isBuiltin = (spec) => /^(node|cloudflare):/.test(spec) || builtinModules.includes(spec);
 
-test('the scheduled entry reaches no Zod, WebAuthn or Hono at load', () => {
-  const { files, packages } = reachedFrom(ENTRY);
-  assert.ok(files.size > 10, 'the walk found the entry’s modules');
-  const direct = [...packages].filter(([spec]) => forbidden(spec));
-  assert.deepEqual(direct, []);
-  const viaDependency = [];
+/** What a module loads that is forbidden: by its own imports, or through a package's closure. */
+function offendersFrom(entry) {
+  const { files, packages } = reachedFrom(entry);
+  const offenders = [...packages.keys()].filter(forbidden);
   for (const [spec, from] of packages) {
     if (isBuiltin(spec)) continue;
     const name = packageOf(spec);
     for (const dep of closureOf(name, dirname(from)).values()) {
-      if (dep !== name && forbidden(dep)) viaDependency.push(`${name} → ${dep}`);
+      if (dep !== name && forbidden(dep)) offenders.push(`${name} → ${dep}`);
     }
   }
-  assert.deepEqual(viaDependency, []);
+  return { files, offenders };
+}
+
+test('the scheduled entry reaches no Zod, WebAuthn or Hono at load', () => {
+  const { files, offenders } = offendersFrom(ENTRY);
+  assert.ok(files.size > 10, 'the walk found the entry’s modules');
+  assert.deepEqual(offenders, []);
 });
 
 /**
@@ -228,6 +232,29 @@ test('the dependency closure skips absent optional and peer dependencies, fails 
   t.after(cleanup);
   assert.deepEqual(names(closureOf('top', app)), ['top']);
   assert.throws(() => closureOf('no-such-package-here', app), /cannot find package/);
+});
+
+test('a module importing a package that depends on Zod is an offender', (t) => {
+  const { app, cleanup } = fixture({
+    top: { pkg: { name: 'top', dependencies: { mid: '*' } }, links: { mid: 'mid' } },
+    mid: { pkg: { name: 'mid', dependencies: { zod: '*' } }, links: { zod: 'zod' } },
+    zod: { pkg: { name: 'zod' } },
+  });
+  t.after(cleanup);
+  const entry = join(app, 'entry.ts');
+  writeFileSync(entry, "import 'top';\nimport 'node:crypto';\n");
+  assert.deepEqual(offendersFrom(entry).offenders, ['top → zod']);
+  writeFileSync(entry, "import { z } from 'zod';\n");
+  assert.throws(() => offendersFrom(entry), /cannot find package zod/);
+});
+
+test('the dependency closure survives cycles and names a package without a name by its specifier', (t) => {
+  const { app, cleanup } = fixture({
+    top: { pkg: { dependencies: { loop: '*' } }, links: { loop: 'loop' } },
+    loop: { pkg: { name: 'loop', dependencies: { top: '*' } }, links: { top: 'top' } },
+  });
+  t.after(cleanup);
+  assert.deepEqual(names(closureOf('top', app)), ['loop', 'top']);
 });
 
 test('builtins are not packages', () => {
