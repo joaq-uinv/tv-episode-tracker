@@ -1,6 +1,6 @@
 # Delivery Plan — TV Episode Tracker
 
-Status: agreed · Last updated: 2026-12-19
+Status: agreed · Last updated: 2026-12-26
 Inputs: [`spec.md`](spec.md), [`architecture.md`](architecture.md), [`design.md`](design.md), [`adr/`](adr/).
 
 Approach: vertical slices, test-first for domain rules and isolation. Each phase ends deployable. Estimates assume one developer part-time and are indicative.
@@ -66,8 +66,13 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] System status in Ajustes (spec FR-72): jobs, failures, pending alerts; Trakt's last sync and outbox arrive with Phase 2.
 - [x] Check how workerd rejects a metered response body cut off at the tick's deadline: with a new `TimeoutError`, not the signal's reason, so `meteredFetch` now tells that cut apart by which signal fired (architecture §8; `test/meteredFetch.test.ts`).
 - [ ] Measure CPU/subrequests per tick in staging (Workers Logs, on in staging); tune budgets. First measure: calls and queries far within budget; CPU 12–27 ms over the 10 ms limit, all ticks `ok`; start-up cut for cron ticks, if start-up counts at all (architecture §8). Measure again after that deploy, both ticks and cold `fetch` requests (`cpuTimeMs`, `outcome`): if ticks did not get cheaper while cold requests got dearer, start-up is not billed to the invocation, so revert the lazy import of the API (architecture §8). If tick CPU stays over 10 ms, record the risk as accepted or move to Workers Paid.
-- [ ] An alert whose `sendMessage` Telegram answered 200 but whose body read was cut is sent again (next tick after a deadline cut, after the retry backoff after a network one): decide whether to record it as sent with no message id (architecture §7).
+- [x] An alert whose `sendMessage` Telegram answered 200 but whose body read was cut is sent again (next tick after a deadline cut, after the retry backoff after a network one). Decided (Owner, 2026-12-26): keep the resend. Recording it as sent with no message id would read as "told the User nothing" (no Postponement Notice, a re-alert if it moves), so it would need a new marker; the case is rare and a duplicate is harmless.
 
+### 1f. Production
+- [x] Manual production deploy: `.github/workflows/deploy-production.yml` (run by hand on `main`, in the GitHub environment `production`; only the tip of `main`, once staging deployed it and the checks pass again; migrations, then the Worker and PWA).
+- [ ] Owner: GitHub environment `production`, set up before the first run (deployment branches: `main` only; required reviewer: the Owner; secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`), then the first deploy (README: Production).
+- [ ] Owner: production secrets (`BOOTSTRAP_TOKEN` for the first passkey, `HEALTHCHECK_URL` from a production check) and the bot: the current bot moves to production and staging gets a new bot of its own, in the order of README: Moving a bot to another environment (staging first, so no Alert goes out twice; each environment's webhook secret generated fresh, never shared).
+- [ ] Walk the MVP acceptance criteria (spec §7: 1, 3, 4, 5, 6, 8, 9) in production; criterion 4's "on Trakt" part comes with Phase 2.
 - **Exit**: acceptance criteria 1, 3, 4, 5, 6, 8, 9 from the spec pass in production. Owner uses it daily.
 
 ## Phase 2 — Trakt Sync (≈ 1–1.5 weeks)
@@ -98,10 +103,11 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 ## Owner setup checklist (things only the Owner can do)
 
 1. Create a Cloudflare account (free) and a GitHub repository.
-2. Create the Telegram bot with @BotFather and keep the token.
+2. Create one Telegram bot per environment with @BotFather and keep each token (a bot has one webhook).
 3. Register a Trakt API application (redirect URI = `https://<domain>/api/trakt/oauth/callback`).
 4. Create one Healthchecks.io check per environment (period 5 min, grace 15 min) and store each ping URL as that environment's `HEALTHCHECK_URL` secret (README: Healthchecks.io).
 5. Store all secrets with `wrangler secret put` (never in the repo), starting with `BOOTSTRAP_TOKEN` for the first passkey.
+6. Create the GitHub environment `production` (main only, the Owner as required reviewer, the Cloudflare secrets) and run "Deploy production" (README: Production).
 
 ## Open risks to watch
 
