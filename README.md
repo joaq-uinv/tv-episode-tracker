@@ -37,11 +37,11 @@ Rotating `TELEGRAM_WEBHOOK_SECRET` (re-run step 3) invalidates every button alre
 
 #### Moving a bot to another environment
 
-Sending needs no webhook, so an environment keeps sending through a bot while it holds the bot's token: give the old environment its new bot first, or every Alert goes out twice. For the current bot moving from staging to production:
+Sending needs no webhook, so an environment keeps sending through a bot while it holds the bot's token: take the bot off the old environment first, or every Alert goes out twice. For the current bot moving from staging to production (the numbered steps in brackets are those of the list above):
 
-1. Create the new staging bot (step 1), then on staging store its token and a fresh webhook secret (step 2), clear staging's update ids (`pnpm exec wrangler d1 execute DB --env staging --remote --command "delete from telegram_updates"` from `apps/worker`), and register the new bot's webhook on the staging host (step 3). From here staging sends nothing through the old bot. Re-link staging to the new bot (step 4) if you want its Alerts.
-2. On production, store the current bot's token and another fresh webhook secret (step 2), and register the bot's webhook on the production host (step 3), which takes it off staging.
-3. Link production (step 4). Buttons on messages staging sent through the old bot stop working: they were signed with staging's secret.
+1. Only if staging holds the bot's token (its Ajustes → Estado del sistema shows the bot as configured): create a new staging bot [1], store its token and a fresh webhook secret on staging [2], clear staging's update ids (`pnpm exec wrangler d1 execute DB --env staging --remote --command "delete from telegram_updates"` from `apps/worker`), and register the new bot's webhook on the staging host [3]. From here staging sends nothing through the old bot. Staging's link survives the swap (a private chat has the same id with every bot), so its Alerts reach you through the new bot once you send it `/start`; until then Telegram refuses them and they are marked failed. Unlink in staging's Ajustes to stop them.
+2. On production, store the current bot's token and another fresh webhook secret [2], and register the bot's webhook on the production host [3], which takes it off staging. Buttons on messages staging sent through this bot stop working: they were signed with staging's secret.
+3. Link production [4] once you can sign in there.
 
 ### Healthchecks.io (per environment)
 
@@ -60,12 +60,16 @@ Production is the Worker `tv-episode-tracker` with the D1 database `tet-producti
 1. Before the first run (a run names the environment, and GitHub would create it unprotected): GitHub → Settings → Environments → New environment `production`: Deployment branches and tags → Selected branches → `main`; Required reviewers → the Owner; Environment secrets `CLOUDFLARE_API_TOKEN` (the account token staging uses, or a new one with the same permissions; GitHub never shows a stored secret) and `CLOUDFLARE_ACCOUNT_ID`. The approval gates this workflow only: the same token can change any Worker of the account.
 2. Actions → Deploy production → Run workflow (branch `main`), then approve it. It refuses a commit that is not the tip of `main` or that staging has not deployed successfully, runs the checks, applies the D1 migrations to `tet-production`, then deploys the Worker and the PWA. The log ends with the Worker's URL (`https://tv-episode-tracker.<subdomain>.workers.dev`).
 3. Secrets, from `apps/worker` with `--env production`: `BOOTSTRAP_TOKEN` before the first sign-in (Phase 1a in docs/plan.md) and `HEALTHCHECK_URL` from a production check (Healthchecks.io, above). Storing a secret with `wrangler secret put` deploys it at once.
-4. The bot: Moving a bot to another environment (above), which stores the bot's secrets and registers its webhook on the production host.
-5. Sign in on the production URL with the bootstrap token, delete `BOOTSTRAP_TOKEN`, link Telegram, and check Ajustes → Estado del sistema.
+4. The bot: steps 1 and 2 of Moving a bot to another environment (above), which store the bot's secrets and register its webhook on the production host.
+5. Sign in on the production URL with the bootstrap token, delete `BOOTSTRAP_TOKEN`, link Telegram [4], and check Ajustes → Estado del sistema.
 
-A migration reaches production only when it is deployed there, after staging has run it. Migrations are forward-only and are applied before the new Worker goes live, so each must keep the Worker already deployed working (add tables and nullable columns; drop or rename only in a later release, once no deployed code uses them); production may take several at once. Production keeps no Workers Logs (`observability` off in `wrangler.toml`).
+A migration reaches production only when it is deployed there, after staging has run it. Migrations are forward-only and are applied before the new Worker goes live, so each must keep the Worker already deployed working (add tables and nullable columns; drop or rename only in a later release, once no deployed code uses them). Production may take several migrations at once and deploys only the tip of `main`, so a pull request that drops what an earlier one stopped using waits until production runs that earlier one. Production keeps no Workers Logs (`observability` off in `wrangler.toml`).
 
-If a deploy goes wrong: `pnpm exec wrangler rollback --env production` (from `apps/worker`) puts the previous Worker back; migrations stay applied, so the previous Worker must still work on the new schema (the rule above). Data can be restored to a point in time with D1 Time Travel (`wrangler d1 time-travel restore DB --env production --timestamp …`), which also undoes everything written since. To ship a fix, merge it and run the workflow again: re-running an old run is refused, as its commit is no longer the tip of `main`.
+If a deploy goes wrong, from `apps/worker`: `pnpm exec wrangler deployments list --env production`, then `pnpm exec wrangler rollback <version-id> --env production` with the version of the last good code deploy. Without an id, rollback takes the deployment before the latest one, and every `wrangler secret put` or `secret delete` is a deployment too, so it may keep the bad code and bring an old secret back. A rollback also restores that version's secrets (wrangler asks to confirm when they differ). Migrations stay applied, so the previous Worker must still work on the new schema (the rule above).
+
+Data can be restored to a point in time with D1 Time Travel (`wrangler d1 time-travel restore DB --env production --timestamp …`; the free plan keeps 7 days). It undoes everything written since, schema included: a restore to before a migration reverts it under the deployed Worker, and Alerts sent since become pending and are sent again.
+
+To ship a fix, merge it and run the workflow again. Re-running an old run is refused once something newer is on `main`; while the rolled-back commit is still the tip, a re-run would deploy it again (it still needs your approval).
 
 ### Logs (staging)
 

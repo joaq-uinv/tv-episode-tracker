@@ -8,9 +8,10 @@ name: Deploy production
 #
 # `main` can hold a commit that fails `check` (pull requests need not be up to
 # date with `main`, ADR 0006), so the job deploys only the current tip of
-# `main`, only after the same checks pass here, and only once staging has
-# deployed that very commit successfully. Re-running an old run therefore
-# fails instead of deploying an older commit over a newer one.
+# `main`, only after CI's checks pass here (plus a production dry run), and
+# only once staging has deployed that very commit successfully. Re-running an
+# old run fails once something newer is on `main`, instead of deploying an
+# older commit over a newer one.
 
 on:
   workflow_dispatch:
@@ -62,6 +63,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      # Validates [env.production] before any migration is applied.
+      - run: pnpm --filter @tet/worker exec wrangler deploy --dry-run --env production
       # Migrations are forward-only and run before the new Worker is live, so
       # each one must keep the Worker already deployed working (README: Production).
       - run: pnpm --filter @tet/worker exec wrangler d1 migrations apply DB --env production --remote
