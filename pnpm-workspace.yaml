@@ -1,3 +1,12 @@
 packages:
   - apps/*
   - packages/*
+
+# Security fix (Dependabot alerts for glob GHSA-3g3m-2fjr-6pw4 and minimatch
+# GHSA-g3hv-75wg-m249 / GHSA-c859-jr93-m5j4). workbox-build 7.4.1, the latest,
+# pins glob ^11, which has no patched release, so Dependabot cannot update it.
+# glob 14 keeps the globSync(pattern, { cwd, follow, ignore }) call that
+# workbox-build makes and pulls a patched minimatch 11. Build-time only (the
+# PWA's precache list). Drop this once workbox-build allows a patched glob.
+overrides:
+  workbox-build>glob: ^14.0.9
