@@ -41,8 +41,6 @@ export class Budget {
 
   private readonly clock: () => number;
   private readonly deadline: number;
-  /** Abort reasons of metered fetches whose timeout fired at the deadline. */
-  private readonly deadlineReasons = new WeakSet<object>();
 
   constructor(
     private readonly limits: Required<Cost>,
@@ -50,16 +48,6 @@ export class Budget {
   ) {
     this.clock = time.clock ?? Date.now;
     this.deadline = time.deadline ?? Number.POSITIVE_INFINITY;
-  }
-
-  /** Whether `error` is the abort reason of a metered fetch cut by the deadline. */
-  isDeadlineCut(error: unknown): boolean {
-    return typeof error === 'object' && error !== null && this.deadlineReasons.has(error);
-  }
-
-  /** Called by `meteredFetch` only. */
-  noteDeadlineAbort(reason: unknown): void {
-    if (typeof reason === 'object' && reason !== null) this.deadlineReasons.add(reason);
   }
 
   /** Milliseconds left before the deadline (0 once it has passed). */
@@ -126,24 +114,38 @@ export function meteredFetch(
     );
     const own = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const signal = own ? AbortSignal.any([own, timeout]) : timeout;
-    // The same signal also cancels the read of the body, after this returns,
-    // rejecting with the signal's reason: the budget remembers that reason
-    // object, so the dispatcher can tell that cut from any other timeout.
-    if (byDeadline) {
-      timeout.addEventListener('abort', () => {
-        if (!own?.aborted) budget.noteDeadlineAbort(timeout.reason);
-      });
-    }
+    // Cut off by the tick's deadline, not by a slow upstream or the caller's
+    // own signal: out of budget, so the step resumes next tick without
+    // counting a failure.
+    const cut = (error: unknown) =>
+      byDeadline && timeout.aborted && !own?.aborted
+        ? new BudgetExhaustedError('time', { cause: error })
+        : error;
+    let res: Response;
     try {
-      return await base(input, { ...init, signal });
+      res = await base(input, { ...init, signal });
     } catch (error) {
-      // Cut off by the tick's deadline, not by a slow upstream: out of
-      // budget, so the step resumes next tick without counting a failure.
-      if (byDeadline && timeout.aborted && !own?.aborted) {
-        throw new BudgetExhaustedError('time', { cause: error });
-      }
-      throw error;
+      throw cut(error);
     }
+    if (!byDeadline || !res.body) return res;
+    // The same signal also cancels the read of the body, after this returns.
+    // workerd rejects that read with a new TimeoutError, not the signal's
+    // reason (test/meteredFetch.test.ts), so the body is passed through a
+    // stream that tells the deadline's cut apart by which signal fired.
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) controller.close();
+          else controller.enqueue(chunk.value);
+        } catch (error) {
+          controller.error(cut(error));
+        }
+      },
+      cancel: (reason) => reader.cancel(reason),
+    });
+    return new Response(body, res);
   };
 }
 

@@ -46,13 +46,16 @@ export function airDay(
 }
 
 const toUtcDay = (key: string) => Date.parse(`${key}T00:00:00Z`) / 86_400_000;
-const weekday = new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: 'UTC' });
+// Built on first use: loading the es-AR locale data costs CPU, and a cold
+// scheduled tick that sends nothing must not pay it (architecture §8).
+let weekday: Intl.DateTimeFormat | undefined;
 
 /** "Hoy", "Mañana", or "Jueves 18/12" for a day key. */
 export function dayLabel(key: string, now: number, timeZone: string): string {
   const diff = Math.round(toUtcDay(key) - toUtcDay(zoned(now, timeZone).key));
   if (diff === 0) return 'Hoy';
   if (diff === 1) return 'Mañana';
+  weekday ??= new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: 'UTC' });
   const name = weekday.format(Date.parse(`${key}T12:00:00Z`));
   const [, m, d] = key.split('-');
   return `${name.charAt(0).toUpperCase() + name.slice(1)} ${d}/${m}`;

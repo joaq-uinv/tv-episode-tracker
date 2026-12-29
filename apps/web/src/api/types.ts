@@ -21,6 +21,8 @@ export interface Me {
   quietEnd: string;
   digestEnabled: boolean;
   recoveryCodesLeft: number;
+  /** The earliest User: sees Ajustes → Estado del sistema (FR-72). */
+  isOwner: boolean;
 }
 
 export type SettingsPatch = Partial<
@@ -103,4 +105,20 @@ export interface PasskeySummary {
   nickname: string | null;
   createdAt: number;
   lastUsedAt: number | null;
+}
+
+/** One scheduled job's health (spec FR-72; architecture §8). */
+export interface JobStatus {
+  job: string;
+  lastSuccessAt: number | null;
+  consecutiveFailures: number;
+  lastError: string | null;
+}
+
+/** GET /api/system/status: Ajustes → Estado del sistema, Owner only. */
+export interface SystemStatus {
+  jobs: JobStatus[];
+  pendingAlerts: number;
+  botConfigured: boolean;
+  healthcheckConfigured: boolean;
 }

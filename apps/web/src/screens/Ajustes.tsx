@@ -9,6 +9,7 @@ import { useSnackbar } from '../components/Snackbar';
 import { LoadError, Loading } from '../components/States';
 import { dateLabel } from '../lib/format';
 import { NotificationSettings, TimeZoneField } from './SettingsForms';
+import { SystemStatus } from './SystemStatus';
 import { TelegramSettings } from './TelegramSettings';
 
 /**
@@ -129,6 +130,8 @@ export function Ajustes() {
           </p>
         )}
       </section>
+
+      <SystemStatus />
 
       <section className="group">
         <button

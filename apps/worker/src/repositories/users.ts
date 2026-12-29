@@ -1,4 +1,4 @@
-import { and, count, eq, isNull } from 'drizzle-orm';
+import { and, asc, count, eq, isNull } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { recoveryCodes, users } from '../db/schema';
 import type { UserId } from './userId';
@@ -32,6 +32,16 @@ export function usersRepository(db: Db) {
         .from(users)
         .where(eq(users.id, userId));
       return row;
+    },
+
+    /** Whether this User is the Owner: the earliest User (created_at, then id). */
+    async isOwner(userId: UserId): Promise<boolean> {
+      const [first] = await db
+        .select({ id: users.id })
+        .from(users)
+        .orderBy(asc(users.createdAt), asc(users.id))
+        .limit(1);
+      return first?.id === userId;
     },
 
     /** Applies a settings patch to the User's own row only. */

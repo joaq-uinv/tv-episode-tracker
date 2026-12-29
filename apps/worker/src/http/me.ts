@@ -1,14 +1,27 @@
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
+import type { Repositories, UserId } from '../repositories';
 import { createApp, readJson, requireUser } from './app';
 
 export const me = createApp();
 
-me.get('/', requireUser, async (c) => {
-  const { repos, userId } = c.var;
+/**
+ * The profile as the PWA reads it; `isOwner` shows Ajustes → Estado del
+ * sistema (FR-72). Undefined when the User no longer exists.
+ */
+async function meBody(repos: Repositories, userId: UserId) {
   const profile = await repos.users.profile(userId);
-  if (!profile) return c.json({ error: 'unauthorized' }, 401);
-  return c.json({ ...profile, recoveryCodesLeft: await repos.users.unusedRecoveryCodes(userId) });
+  if (!profile) return undefined;
+  const [recoveryCodesLeft, isOwner] = await Promise.all([
+    repos.users.unusedRecoveryCodes(userId),
+    repos.users.isOwner(userId),
+  ]);
+  return { ...profile, recoveryCodesLeft, isOwner };
+}
+
+me.get('/', requireUser, async (c) => {
+  const body = await meBody(c.var.repos, c.var.userId);
+  return body ? c.json(body) : c.json({ error: 'unauthorized' }, 401);
 });
 
 /** "HH:MM", 24 h. */
@@ -55,7 +68,6 @@ me.patch('/settings', requireUser, bodyLimit({ maxSize: 1024 }), async (c) => {
     userId,
     Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)),
   );
-  const profile = await repos.users.profile(userId);
-  if (!profile) return c.json({ error: 'unauthorized' }, 401);
-  return c.json({ ...profile, recoveryCodesLeft: await repos.users.unusedRecoveryCodes(userId) });
+  const body = await meBody(repos, userId);
+  return body ? c.json(body) : c.json({ error: 'unauthorized' }, 401);
 });

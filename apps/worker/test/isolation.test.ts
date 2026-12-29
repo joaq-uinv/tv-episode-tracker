@@ -50,6 +50,14 @@ async function snapshotB({ db, b }: TwoUsers) {
   };
 }
 
+/** A User created before any other, so neither A nor B is the Owner. */
+async function seedEarliestUser(db: TwoUsers['db']) {
+  await db
+    .insert(users)
+    .values({ id: 'user-earliest-owner', displayName: 'Owner', createdAt: -1 })
+    .onConflictDoNothing();
+}
+
 const cases: IsolationCase[] = [
   {
     covers: 'alerts.batch',
@@ -211,6 +219,22 @@ const cases: IsolationCase[] = [
     },
   },
   {
+    covers: 'users.isOwner',
+    name: 'is false for A when another User is the earliest',
+    async run({ db, repos, a }) {
+      await seedEarliestUser(db);
+      expect(await repos.users.isOwner(a)).toBe(false);
+    },
+  },
+  {
+    covers: 'alerts.pendingCount',
+    name: 'does not count B’s pending alerts',
+    async run({ db, repos, a, b }) {
+      await db.insert(alerts).values({ userId: b, kind: 'new_episode', deliverAfter: 0 });
+      expect(await repos.alerts.pendingCount(a)).toBe(0);
+    },
+  },
+  {
     covers: 'users.unusedRecoveryCodes',
     name: 'does not count B’s recovery codes',
     async run({ repos, a }) {
@@ -293,6 +317,15 @@ const httpCases: { name: string; run: (ctx: TwoUsers, cookie: string) => Promise
         cookie,
       });
       expect(res.status).toBe(404);
+    },
+  },
+  {
+    name: 'GET /system/status answers 403 to A when another User is the Owner',
+    async run({ db }, cookie) {
+      await seedEarliestUser(db);
+      const res = await client().call('/system/status', { cookie });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'forbidden' });
     },
   },
   {

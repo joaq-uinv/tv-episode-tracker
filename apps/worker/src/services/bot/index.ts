@@ -1,3 +1,4 @@
+import { describeForLog } from '../../security/redact';
 import { isAired, upToHere } from '@tet/shared';
 import type { Db } from '../../db/client';
 import type { TelegramClient } from '../../providers/telegram';
@@ -134,7 +135,7 @@ async function search(chatId: number, query: string, view: ViewDeps, deps: Deps)
     result = await searchView(view, q);
   } catch (error) {
     // The Catalog failed: say so rather than have Telegram redeliver the search.
-    console.warn(error);
+    console.warn(describeForLog(error));
     result = { text: TEXT.searchFailed, keyboard: [] };
   }
   await deps.telegram.sendMessage(chatId, result.text, result.keyboard);
@@ -243,7 +244,7 @@ async function onCallback(query: NonNullable<Update['callback_query']>, deps: De
     result = await deps.tracking.track(userId, id, status, deps.now);
   } catch (error) {
     // The Catalog failed while loading the Show: say so rather than retry for minutes.
-    console.warn(error);
+    console.warn(describeForLog(error));
     await answerQuietly(deps, query.id, TEXT.tryAgain);
     return;
   }

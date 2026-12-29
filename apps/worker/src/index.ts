@@ -1,40 +1,8 @@
 import type { Env } from './env';
-import { createApp, withDb } from './http/app';
-import { auth } from './http/auth';
-import { me } from './http/me';
-import { telegram } from './http/telegram';
-import { tracking } from './http/tracking';
-import { CatalogUnavailableError } from './providers/catalog';
 import { pingHealthcheck, tickHealth } from './providers/healthchecks';
-import { DEFAULT_LIMITS, describeError, runTick } from './services/scheduler/dispatcher';
+import { describeForLog, envSecrets } from './security/redact';
+import { DEFAULT_LIMITS, runTick } from './services/scheduler/dispatcher';
 import { STEPS } from './services/scheduler/steps';
-import { apiSecurityHeaders, sameOrigin } from './security/webHardening';
-
-/** Public routes that authenticate without a browser Origin: the webhook has its own secret. */
-const ORIGIN_EXEMPT = ['/api/telegram/webhook'];
-
-const app = createApp().basePath('/api');
-
-app.use('*', apiSecurityHeaders);
-app.use('*', sameOrigin(ORIGIN_EXEMPT));
-app.use('*', withDb);
-
-app.get('/health', (c) => c.json({ status: 'ok' }));
-app.route('/auth', auth);
-app.route('/me', me);
-app.route('/telegram', telegram);
-app.route('/', tracking);
-
-app.notFound((c) => c.json({ error: 'not_found' }, 404));
-
-app.onError((error, c) => {
-  if (error instanceof CatalogUnavailableError) {
-    c.header('Retry-After', String(error.retryAfterSeconds));
-    return c.json({ error: 'catalog_unavailable' }, 503);
-  }
-  console.error(error);
-  return c.json({ error: 'internal' }, 500);
-});
 
 /** The Worker's env without the D1 binding, for scheduled steps. */
 function withoutDb(env: Env): Omit<Env, 'DB'> {
@@ -42,7 +10,12 @@ function withoutDb(env: Env): Omit<Env, 'DB'> {
 }
 
 export default {
-  fetch: app.fetch,
+  // The HTTP API, imported on the first request only: a cold scheduled tick
+  // then skips evaluating it (architecture §8).
+  async fetch(request, env, ctx) {
+    const { app } = await import('./http/api');
+    return app.fetch(request, env, ctx);
+  },
   // The dispatcher (architecture §8), on the every-5-minutes Cron Trigger.
   async scheduled(controller, env) {
     const stepEnv = withoutDb(env);
@@ -56,8 +29,7 @@ export default {
       });
     } catch (error) {
       // Logged redacted: Drizzle's message carries the query's parameters.
-      const secrets = Object.values(stepEnv).filter((v): v is string => typeof v === 'string');
-      console.error('dispatcher: tick failed', describeError(error, secrets));
+      console.error('dispatcher: tick failed', describeForLog(error, envSecrets(stepEnv)));
       await pingHealthcheck(env.HEALTHCHECK_URL, true);
       // No cause on purpose: the runtime would log the unredacted original.
       // eslint-disable-next-line preserve-caught-error
