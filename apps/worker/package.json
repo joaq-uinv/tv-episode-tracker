@@ -16,7 +16,7 @@
     "@simplewebauthn/server": "^14.2.0",
     "@tet/shared": "workspace:*",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.23",
+    "hono": "^4.13.26",
     "zod": "^4.6.7"
   },
   "devDependencies": {
