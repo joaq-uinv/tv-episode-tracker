@@ -159,6 +159,18 @@ describe('Mis series → Finalizadas', () => {
     expect(await screen.findByRole('link', { name: 'Abrir Ciudad Norte' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Abrir El Faro' })).toBeNull();
   });
+
+  it('points to Finalizadas when every Watching show is Completed', async () => {
+    renderApp('/series', (c) => {
+      if (c.path === '/me') return ME;
+      if (c.path === '/shows')
+        return { status: 200, body: { shows: [show(2, 'Ciudad Norte', true)] } };
+      return undefined;
+    });
+    expect(
+      await screen.findByText('Estás al día con todas: las encontrás en Finalizadas.'),
+    ).toBeTruthy();
+  });
 });
 
 describe('Agregar sheet', () => {

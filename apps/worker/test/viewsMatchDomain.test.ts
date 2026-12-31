@@ -113,7 +113,7 @@ describe('SQL views agree with the domain rules', () => {
     const user = mintUserId(`user-${crypto.randomUUID()}`);
     await db.insert(users).values({ id: user, displayName: 'C' });
     const watched = new Set<number>();
-    // [future regular, future Special, undated, extra aired unwatched, status]
+    // [future regular, future Special, undated, extra aired unwatched, status, nothing Aired]
     const cases = [
       [false, false, false, false, 'watching'],
       [false, true, false, false, 'watching'],
@@ -122,9 +122,10 @@ describe('SQL views agree with the domain rules', () => {
       [true, false, false, false, 'watching'],
       [false, false, false, true, 'watching'],
       [false, false, false, false, 'paused'],
+      [false, true, true, false, 'watching', true],
     ] as const;
     const tracked: { showId: number; watching: boolean; episodes: EpisodeRef[] }[] = [];
-    for (const [futureRegular, futureSpecial, undated, unwatched, status] of cases) {
+    for (const [futureRegular, futureSpecial, undated, unwatched, status, noneAired] of cases) {
       const [show] = await db
         .insert(shows)
         .values({ tvmazeId: ++tvmaze, name: `C-${tvmaze}`, refreshedAt: 1 })
@@ -138,14 +139,15 @@ describe('SQL views agree with the domain rules', () => {
         airedAt,
         isSpecial: season === 0,
       });
-      const values = [ep(1, 1, now - 200), ep(1, 2, now)];
+      // With nothing Aired, the Show has only a future Special and an undated Episode.
+      const values = noneAired ? [] : [ep(1, 1, now - 200), ep(1, 2, now)];
       if (futureRegular) values.push(ep(1, 3, now + 1));
       if (futureSpecial) values.push(ep(0, 1, now + 1));
       if (undated) values.push(ep(2, 1, null));
       if (unwatched) values.push(ep(1, 4, now - 100));
       const rows = await db.insert(episodes).values(values).returning();
       await repos.trackedShows.upsert(user, show!.id, status, 1);
-      for (const r of rows.slice(0, 2)) {
+      for (const r of noneAired ? [] : rows.slice(0, 2)) {
         watched.add(r.id);
         await repos.watchStates.apply(user, {
           episodeId: r.id,
@@ -159,6 +161,6 @@ describe('SQL views agree with the domain rules', () => {
     const overview = await repos.trackedShows.overview(user, undefined, now);
     const got = tracked.map((t) => overview.find((o) => o.showId === t.showId)!.completed);
     expect(got).toEqual(tracked.map((t) => isCompleted(t, watched, now)));
-    expect(got).toEqual([true, true, true, true, false, false, false]);
+    expect(got).toEqual([true, true, true, true, false, false, false, false]);
   });
 });

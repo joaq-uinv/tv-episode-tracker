@@ -112,7 +112,9 @@ export function MisSeries() {
             <p className="muted center">
               {filter === 'completed'
                 ? 'Acá van las series que viste completas y no tienen capítulos por salir.'
-                : 'Nada acá todavía. Buscá una serie para agregarla.'}
+                : filter === 'watching' && shows.data.some((s) => s.completed)
+                  ? 'Estás al día con todas: las encontrás en Finalizadas.'
+                  : 'Nada acá todavía. Buscá una serie para agregarla.'}
             </p>
           )}
           <ul className="grid">
