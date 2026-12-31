@@ -19,7 +19,7 @@ A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram we
 ├── docs/ (spec, architecture, design, plan, adr/)
 ├── packages/
 │   └── shared/            # DTO types, domain rules shared by client & server (no Zod: §8)
-│       └── src/domain/    # pure functions: airedAt(), nextEpisode(), backlog(), upcoming(), releaseBatches(), previousUnwatched(), upToHere(), seasonEpisodes()
+│       └── src/domain/    # pure functions: airedAt(), nextEpisode(), backlog(), upcoming(), isCompleted(), releaseBatches(), previousUnwatched(), upToHere(), seasonEpisodes()
 ├── apps/
 │   ├── worker/            # Hono API, Telegram webhook, scheduled jobs
 │   │   ├── src/
@@ -35,7 +35,7 @@ A single Worker script exposes two entry points: `fetch` (HTTP API + Telegram we
 └── pnpm-workspace.yaml
 ```
 
-Layering rule: `http` → `services` → `repositories`/`providers`. The one exception is `security/` (the other, for purges by age, is in §5), which reads and writes the credential tables (`sessions`, `passkeys`, `recovery_codes`, `webauthn_challenges`, `rate_limits`, `telegram_links`, `telegram_link_codes`) to resolve *who* is calling before any `UserId` exists; everything a signed-in User does afterwards goes through repositories. Routes do validation (Zod) and auth only; services hold use cases; pure domain rules live in `packages/shared/src/domain` and are unit-tested without I/O. Where a repository answers a rule in SQL for speed (Next Episode, Backlog, Upcoming), a test checks on random data that it agrees with the domain function.
+Layering rule: `http` → `services` → `repositories`/`providers`. The one exception is `security/` (the other, for purges by age, is in §5), which reads and writes the credential tables (`sessions`, `passkeys`, `recovery_codes`, `webauthn_challenges`, `rate_limits`, `telegram_links`, `telegram_link_codes`) to resolve *who* is calling before any `UserId` exists; everything a signed-in User does afterwards goes through repositories. Routes do validation (Zod) and auth only; services hold use cases; pure domain rules live in `packages/shared/src/domain` and are unit-tested without I/O. Where a repository answers a rule in SQL for speed (Next Episode, Backlog, Upcoming, Completed Show), a test checks on random data that it agrees with the domain function (Completed Shows also on hand-picked cases, which random data rarely produces).
 
 ## 3. Tech stack
 
@@ -139,7 +139,7 @@ The main defence against leaks between Users is structural:
 | `GET /auth/passkeys`, `DELETE /auth/passkeys/:id` | List / revoke own passkeys (any of them, the last one included: recovery codes still sign in) |
 | `GET /me`, `PATCH /me/settings` | Profile, time zone, quiet hours, digest (channels join in phase 3, with Web Push); `isOwner` tells the PWA whether to show Estado del sistema |
 | `GET /catalog/search?q=` | Search TVmaze (proxied, cached 1 h in the Cache API, which is a no-op on `*.workers.dev`). Results are saved as Show rows without Episodes so they get local ids; every `:showId` below is that local id |
-| `GET /shows?status=` | Tracked Shows with Next Episode id, Aired and Unwatched counts |
+| `GET /shows?status=` | Tracked Shows with Next Episode id, Aired and Unwatched counts, and `completed` (a Completed Show, FR-15) |
 | `PUT /shows/:showId` | Track/update status `{ status }` (idempotent upsert; loads the Show's Episodes from the Catalog the first time it is tracked or viewed) |
 | `DELETE /shows/:showId` | Untrack; also deletes the User's Watch States for its Episodes (FR-12). 204 also when not tracked, so a retry is harmless |
 | `GET /shows/:showId` | Show detail: seasons, episodes, watch states, Specials apart; also for an untracked Show (search result) |
