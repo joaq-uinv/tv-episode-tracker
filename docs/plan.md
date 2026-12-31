@@ -1,6 +1,6 @@
 # Delivery Plan — TV Episode Tracker
 
-Status: agreed · Last updated: 2026-12-26
+Status: agreed · Last updated: 2026-12-31
 Inputs: [`spec.md`](spec.md), [`architecture.md`](architecture.md), [`design.md`](design.md), [`adr/`](adr/).
 
 Approach: vertical slices, test-first for domain rules and isolation. Each phase ends deployable. Estimates assume one developer part-time and are indicative.
@@ -31,7 +31,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Passkey registration (bootstrap token for the first one) and login; sessions; logout; list/revoke passkeys.
 - [x] Recovery codes (generate, hash, use once).
 - [x] Origin check, CSP, rate limit on auth routes.
-- [ ] Owner: before the first sign-in on each environment, `wrangler secret put BOOTSTRAP_TOKEN --env <env>` with a random value of at least 32 characters (e.g. `openssl rand -base64 32`); once the Owner exists it is refused and the setup form says the account is already set up (409), and the Owner deletes it after the first sign-in (`wrangler secret delete BOOTSTRAP_TOKEN --env <env>`). Once a custom domain exists, set `APP_ORIGIN` to it (architecture §5.7).
+- [x] Owner: before the first sign-in on each environment, `wrangler secret put BOOTSTRAP_TOKEN --env <env>` with a random value of at least 32 characters (e.g. `openssl rand -base64 32`); once the Owner exists it is refused and the setup form says the account is already set up (409), and the Owner deletes it after the first sign-in (`wrangler secret delete BOOTSTRAP_TOKEN --env <env>`). Done for staging and production (the Owner signed in on both by 2026-12-31). Once a custom domain exists, set `APP_ORIGIN` to it (architecture §5.7).
 
 ### 1b. Catalog & tracking
 - [x] `CatalogProvider` + TVmaze implementation (search, show with episodes, updates) with fixtures (built in TVmaze's documented shape; re-check against live payloads once staging can reach TVmaze).
@@ -47,7 +47,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] `vite-plugin-pwa`: manifest, icons, offline read-only cache.
 
 ### 1d. Telegram
-- [ ] Owner: bot created with BotFather; secrets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`; `scripts/telegram-webhook.mjs` run per environment.
+- [x] Owner: bot created with BotFather; secrets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`; `scripts/telegram-webhook.mjs` run per environment. Staging and production each have their own bot, linked by 2026-12-31.
 - [x] Webhook with secret token; `telegram_updates` dedupe.
 - [x] Link flow (one-time code, `/link`, deep link); unlinked-chat guard; unlink in Ajustes.
 - [x] Callback data HMAC; `✅ Visto` / `↩️ Desmarcar` editing the message.
@@ -70,10 +70,10 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 
 ### 1f. Production
 - [x] Manual production deploy: `.github/workflows/deploy-production.yml` (run by hand on `main`, in the GitHub environment `production`; only the tip of `main`, once staging deployed it and the checks pass again; migrations, then the Worker and PWA).
-- [ ] Owner: GitHub environment `production`, set up before the first run (deployment branches: `main` only; required reviewer: the Owner; secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`), then the first deploy (README: Production).
-- [ ] Owner: production secrets (`BOOTSTRAP_TOKEN` for the first passkey, `HEALTHCHECK_URL` from a production check) and the bot: the current bot moves to production and staging gets a new bot of its own, in the order of README: Moving a bot to another environment (staging first, so no Alert goes out twice; each environment's webhook secret generated fresh, never shared).
-- [ ] Walk the MVP acceptance criteria (spec §7: 1, 3, 4, 5, 6, 8, 9) in production; criterion 4's "on Trakt" part comes with Phase 2.
-- **Exit**: acceptance criteria 1, 3, 4, 5, 6, 8, 9 from the spec pass in production. Owner uses it daily.
+- [x] Owner: GitHub environment `production`, set up before the first run (deployment branches: `main` only; required reviewer: the Owner; secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`), then the first deploy (README: Production). First deploy on 2026-12-29 (7b2de9d).
+- [x] Owner: production secrets (`BOOTSTRAP_TOKEN` for the first passkey, `HEALTHCHECK_URL` from a production check) and the bot: the current bot moves to production and staging gets a new bot of its own, in the order of README: Moving a bot to another environment (staging first, so no Alert goes out twice; each environment's webhook secret generated fresh, never shared). Done by 2026-12-31: production uses a bot of its own, so staging kept its bot and no move was needed.
+- [x] Walk the MVP acceptance criteria (spec §7: 1, 3, 4, 5, 6, 8, 9) in production; criterion 4's "on Trakt" part comes with Phase 2. Walked on 2026-12-31; the Owner reported it went well. Criteria 5 (an Episode airing at 03:00 ART alerted at 08:00) and 6 (one Alert for a whole season) depend on such Episodes airing, so they are confirmed in daily use; a failure there reopens this item.
+- **Exit**: acceptance criteria 1, 3, 4, 5, 6, 8, 9 from the spec pass in production. Owner uses it daily. MVP closed on 2026-12-31 (Owner), with criteria 5 and 6 to confirm in use as above. The staging CPU measure above stays open and does not block the exit: its outcome is either keeping or reverting the lazy import, or the risk decision.
 
 ## Phase 2 — Trakt Sync (≈ 1–1.5 weeks)
 

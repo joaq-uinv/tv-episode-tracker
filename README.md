@@ -2,7 +2,7 @@
 
 Personal tracker for TV shows: watched/unwatched episodes, reliable new-episode alerts (Telegram first, Web Push later) and two-way Trakt sync. Runs on free tiers (Cloudflare Workers + D1).
 
-Status: Phase 1 (MVP) in progress: staging deploys on every merge to `main`; production by hand (Production, below).
+Status: Phase 1 (MVP) closed and in production since 2026-12-31; Phase 2 (Trakt Sync) next. Staging deploys on every merge to `main`; production by hand (Production, below).
 
 ## Development
 
