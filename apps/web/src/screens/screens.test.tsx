@@ -124,6 +124,43 @@ describe('Ajustes → Estado del sistema', () => {
   });
 });
 
+describe('Mis series → Finalizadas', () => {
+  const show = (showId: number, name: string, completed: boolean, status = 'watching') => ({
+    showId,
+    status,
+    name,
+    posterUrl: null,
+    aired: 10,
+    unwatched: completed ? 0 : 2,
+    watchedAired: completed ? 10 : 8,
+    nextEpisodeId: completed ? null : 1,
+    completed,
+  });
+
+  it('moves Completed Shows out of Viendo into their own tab', async () => {
+    renderApp('/series', (c) => {
+      if (c.path === '/me') return ME;
+      if (c.path === '/shows') {
+        return {
+          status: 200,
+          body: { shows: [show(1, 'El Faro', false), show(2, 'Ciudad Norte', true)] },
+        };
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    expect(await screen.findByRole('link', { name: 'Abrir El Faro' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Abrir Ciudad Norte' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Viendo/ }).textContent).toBe('Viendo 1');
+
+    const tab = screen.getByRole('button', { name: /^Finalizadas/ });
+    expect(tab.textContent).toBe('Finalizadas 1');
+    await user.click(tab);
+    expect(await screen.findByRole('link', { name: 'Abrir Ciudad Norte' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Abrir El Faro' })).toBeNull();
+  });
+});
+
 describe('Agregar sheet', () => {
   const now = Date.now();
   const result: SearchResult = {

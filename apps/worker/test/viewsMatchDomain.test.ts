@@ -1,4 +1,4 @@
-import { backlog, nextEpisode, upcoming, type EpisodeRef } from '@tet/shared';
+import { backlog, isCompleted, nextEpisode, upcoming, type EpisodeRef } from '@tet/shared';
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { createDb } from '../src/db/client';
@@ -7,7 +7,7 @@ import { createRepositories } from '../src/repositories';
 import { mintUserId } from '../src/security/mintUserId';
 
 /**
- * The Worker answers Backlog, Next Episode and Upcoming in SQL; the rules
+ * The Worker answers Backlog, Next Episode, Upcoming and Completed Shows in SQL; the rules
  * live in packages/shared/src/domain. On random data, both must agree.
  */
 const db = createDb(env.DB);
@@ -79,6 +79,7 @@ describe('SQL views agree with the domain rules', () => {
     for (const t of tracked) {
       const row = overview.find((o) => o.showId === t.showId)!;
       expect(row.nextEpisodeId).toBe(nextEpisode(t.episodes, watched, now)?.id ?? null);
+      expect(row.completed).toBe(isCompleted(t, watched, now));
     }
 
     const sqlBacklog = await repos.trackedShows.backlogEpisodes(user, now, { limit: 1000 });

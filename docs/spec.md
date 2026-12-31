@@ -1,6 +1,6 @@
 # Product Spec — TV Episode Tracker
 
-Status: agreed · Last updated: 2026-12-05
+Status: agreed · Last updated: 2026-12-31
 Glossary: see [`CONTEXT.md`](../CONTEXT.md). Decisions: see [`docs/adr/`](adr/).
 
 ## 1. Problem
@@ -46,6 +46,7 @@ The Owner follows many TV shows and uses Trakt, but Trakt's new-episode notifica
 - **FR-11** When adding a Show, optionally "mark everything Watched up to Episode X".
 - **FR-12** Change a Tracked Show's Show Status: Watching, Plan to Watch, Paused, Dropped. Remove a Tracked Show (keeps no Watch States).
 - **FR-13** List Tracked Shows filtered by Show Status.
+- **FR-15** In the PWA's Mis series, Completed Shows (CONTEXT.md) are listed apart, under "Finalizadas", and not under Watching (the bot's `/shows` still lists them as Watching). A Completed Show keeps its Show Status Watching, so its Alerts are unchanged, and it goes back to the Watching list when a new non-Special Episode gets a future air time.
 - **FR-14** Show detail: seasons (collapsible), each Episode with title, air date/time in the User's time zone and a Watched toggle. Specials are listed separately.
 
 ### 5.3 Watching

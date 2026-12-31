@@ -152,11 +152,44 @@ describe('tracking a Show', () => {
         unwatched: 2,
         watchedAired: 1,
         nextEpisodeId: d.seasons[0]!.episodes[1]!.id,
+        completed: false,
       }),
     ]);
     const paused = await (await c.call('/shows?status=paused')).json<{ shows: unknown[] }>();
     expect(paused.shows).toEqual([]);
     expect((await c.call('/shows?status=nope')).status).toBe(400);
+  });
+
+  it('marks a Watching show Completed once everything Aired is Watched and nothing is due', async () => {
+    const { c, showId } = await setup('Completa');
+    await track(c, showId);
+    const d = await detail(c, showId);
+    const [e1, e2, e3, e4] = d.seasons[0]!.episodes;
+    const completed = async () => {
+      const { shows } = await (await c.call('/shows')).json<{ shows: { completed: boolean }[] }>();
+      return shows[0]!.completed;
+    };
+    expect(await completed()).toBe(false);
+    await c.call('/watch-states', {
+      body: { ops: [op(e1!.id, true), op(e2!.id, true), op(e3!.id, true)] },
+    });
+    // S1E4 airs in 3 days: still due, so not Completed.
+    expect(await completed()).toBe(false);
+    // With no date, S1E4 (like S2E1) is not due: Completed.
+    await db.update(episodes).set({ airedAt: null }).where(eq(episodes.id, e4!.id));
+    expect(await completed()).toBe(true);
+    // Paused shows stay under their own status.
+    await track(c, showId, 'paused');
+    expect(await completed()).toBe(false);
+    await track(c, showId);
+    // Once S1E4 Airs, unwatched, the show leaves "Finalizadas".
+    await db
+      .update(episodes)
+      .set({ airedAt: Date.now() - 1000 })
+      .where(eq(episodes.id, e4!.id));
+    expect(await completed()).toBe(false);
+    await c.call('/watch-states', { body: { ops: [op(e4!.id, true)] } });
+    expect(await completed()).toBe(true);
   });
 
   it('untracking forgets the Watch States (FR-12)', async () => {

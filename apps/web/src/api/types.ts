@@ -53,6 +53,8 @@ export interface TrackedShowSummary {
   unwatched: number;
   watchedAired: number;
   nextEpisodeId: number | null;
+  /** A Completed Show (CONTEXT.md): shown under "Finalizadas", not "Viendo". */
+  completed: boolean;
 }
 
 export interface SearchResult {

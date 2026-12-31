@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   backlog,
+  isCompleted,
   nextEpisode,
   previousUnwatched,
   releaseBatches,
@@ -129,5 +130,37 @@ describe('marking helpers', () => {
 
   it('seasonEpisodes lists one season in order (FR-22)', () => {
     expect(seasonEpisodes(eps, 2)).toEqual([e3, unaired]);
+  });
+});
+
+describe('isCompleted', () => {
+  const s1 = ep(9, 1, 1, 100);
+  const s2 = ep(9, 1, 2, 200);
+  const special = ep(9, 0, 1, 150);
+  const undated = ep(9, 2, 1, null);
+  const show = (episodes: EpisodeRef[], watching = true) => ({ showId: 9, watching, episodes });
+
+  it('is true when every Aired non-Special Episode is Watched and none is due', () => {
+    expect(isCompleted(show([s1, s2, special]), new Set([s1.id, s2.id]), NOW)).toBe(true);
+  });
+
+  it('is false while an Aired Episode is Unwatched', () => {
+    expect(isCompleted(show([s1, s2]), new Set([s1.id]), NOW)).toBe(false);
+  });
+
+  it('is false while a non-Special Episode has a future air time', () => {
+    const future = ep(9, 1, 3, NOW + 1);
+    expect(isCompleted(show([s1, s2, future]), new Set([s1.id, s2.id]), NOW)).toBe(false);
+  });
+
+  it('ignores Episodes with no date and Specials, aired or not', () => {
+    const futureSpecial = ep(9, 0, 2, NOW + 1);
+    const all = [s1, s2, special, futureSpecial, undated];
+    expect(isCompleted(show(all), new Set([s1.id, s2.id]), NOW)).toBe(true);
+  });
+
+  it('is false with nothing Aired, or for a show that is not Watching', () => {
+    expect(isCompleted(show([undated]), new Set(), NOW)).toBe(false);
+    expect(isCompleted(show([s1], false), new Set([s1.id]), NOW)).toBe(false);
   });
 });
