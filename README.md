@@ -2,7 +2,7 @@
 
 Personal tracker for TV shows: watched/unwatched episodes, reliable new-episode alerts (Telegram first, Web Push later) and two-way Trakt sync. Runs on free tiers (Cloudflare Workers + D1).
 
-Status: Phase 1 (MVP) closed and in production since 2026-12-31; Phase 2 (Trakt Sync) next. Staging deploys on every merge to `main`; production by hand (Production, below).
+Status: Phase 1 (MVP) closed on 2026-12-31 and in production; Phase 2 (Trakt Sync) next. Staging deploys on every merge to `main`; production by hand (Production, below).
 
 ## Development
 
@@ -49,7 +49,7 @@ If you skipped step 1, staging has no bot yet: give it a test bot later with the
 
 The scheduled Worker pings a Healthchecks.io check after every tick. It pings `/fail` instead when a job has failed 3 times in a row, or at once when a tick itself throws (architecture §8, spec FR-70), so the Owner is emailed when ticks stop or break.
 
-1. Create one check per deployed environment (e.g. `tv-tracker-staging`, later `tv-tracker-production` once production is deployed): a single check would mask one environment's silence with the other's pings. Schedule: period 5 minutes, grace 15 minutes. Healthchecks.io emails the account's address by default.
+1. Create one check per deployed environment (e.g. `tv-tracker-staging` and `tv-tracker-production`): a single check would mask one environment's silence with the other's pings. Schedule: period 5 minutes, grace 15 minutes. Healthchecks.io emails the account's address by default.
 2. Store the check's ping URL (`https://hc-ping.com/<uuid>`) as that environment's `HEALTHCHECK_URL` secret, either from `apps/worker` with `pnpm exec wrangler secret put HEALTHCHECK_URL --env <env>` (logged in to the account that owns the Worker), or in the Cloudflare dashboard: Workers → the environment's Worker → Settings → Variables and Secrets → Add → type Secret → Deploy.
 3. Confirm on the check's page that its first ping arrives within about 5 minutes. Ajustes → Estado del sistema showing "Healthchecks: Configurado" only means the secret exists, not that pings arrive. If none arrives, check the URL; on staging, the logs say why it was refused.
 
@@ -62,7 +62,7 @@ Production is the Worker `tv-episode-tracker` with the D1 database `tet-producti
 1. Before the first run (a run names the environment, and GitHub would create it unprotected): GitHub → Settings → Environments → New environment `production`: Deployment branches and tags → Selected branches → `main`; Required reviewers → the Owner; Environment secrets `CLOUDFLARE_API_TOKEN` (the account token staging uses, or a new one with the same permissions; GitHub never shows a stored secret) and `CLOUDFLARE_ACCOUNT_ID`. The approval gates this workflow only: the same token can change any Worker of the account.
 2. Actions → Deploy production → Run workflow (branch `main`), then approve it. It refuses a commit that is not the tip of `main` or that staging has not deployed successfully, runs the checks, applies the D1 migrations to `tet-production`, then deploys the Worker and the PWA. The log ends with the Worker's URL (`https://tv-episode-tracker.<subdomain>.workers.dev`).
 3. Secrets, from `apps/worker` with `--env production`: `BOOTSTRAP_TOKEN` before the first sign-in (Phase 1a in docs/plan.md) and `HEALTHCHECK_URL` from a production check (Healthchecks.io, above). Storing a secret with `wrangler secret put` deploys it at once.
-4. The bot: steps 1 and 2 of Moving a bot to another environment (above), which store the bot's secrets and register its webhook on the production host.
+4. The bot: production's own bot, with steps 1 to 3 of Telegram bot (per environment) above (`--env production`, the production host). To give production a bot that staging holds instead, follow steps 1 and 2 of Moving a bot to another environment (above).
 5. Sign in on the production URL with the bootstrap token, delete `BOOTSTRAP_TOKEN`, link Telegram [4], and check Ajustes → Estado del sistema.
 
 A migration reaches production only when it is deployed there, after staging has run it. Migrations are forward-only and are applied before the new Worker goes live, so each must keep the Worker already deployed working (add tables and nullable columns; drop or rename only in a later release, once no deployed code uses them). Production may take several migrations at once and deploys only the tip of `main`, so a pull request that drops what an earlier one stopped using waits until production runs that earlier one. Production keeps no Workers Logs (`observability` off in `wrangler.toml`).
