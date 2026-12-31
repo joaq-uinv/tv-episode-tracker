@@ -83,6 +83,29 @@ export function backlog<E extends EpisodeRef>(
 }
 
 /**
+ * A Completed Show (CONTEXT.md): a Watching show with at least one Aired
+ * non-Special Episode, all of them Watched, and no non-Special Episode with a
+ * future air time. Episodes with no date do not count as upcoming, so a show
+ * waiting for a date is Completed until one is announced. Specials are left
+ * out (spec FR-23).
+ */
+export function isCompleted<E extends EpisodeRef>(
+  show: TrackedEpisodes<E>,
+  watched: ReadonlySet<number>,
+  now: number,
+): boolean {
+  if (!show.watching) return false;
+  let aired = 0;
+  for (const ep of show.episodes) {
+    if (ep.isSpecial || ep.airedAt === null) continue;
+    if (ep.airedAt > now) return false;
+    if (!watched.has(ep.id)) return false;
+    aired++;
+  }
+  return aired > 0;
+}
+
+/**
  * Episodes of Watching shows that Air in (now, now + days] (spec FR-25),
  * in air order. Specials are left out, as everywhere else (FR-23).
  */

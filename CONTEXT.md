@@ -44,6 +44,10 @@ Whether a User has seen a given Episode. Every Episode of a Tracked Show is Unwa
 **Next Episode**:
 For a Tracked Show, the earliest Aired, Unwatched, non-Special Episode.
 
+**Completed Show**:
+A Watching show with at least one Aired non-Special Episode, every one of them Watched, and no non-Special Episode with a future air time. Episodes with no date do not count, so a show waiting for its next date is Completed until one is announced. It stays Watching (Alerts keep coming) and stops being Completed as soon as that no longer holds: a non-Special Episode gets a future air time (a new one, or an undated one that gets a date), or an Aired one is Unwatched (it just Aired, appeared late, or was unmarked). Shown as "Finalizadas" in Mis series.
+_Avoid_: Ended (the Catalog's own word for a show that stopped airing)
+
 **Backlog**:
 All Aired, Unwatched Episodes of a User's Watching shows: what the User has "to watch".
 _Avoid_: Queue, to-do

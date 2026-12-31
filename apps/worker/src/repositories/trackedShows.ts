@@ -17,6 +17,8 @@ export interface TrackedShowOverview {
   /** Aired non-Special Episodes the User has not Watched. */
   unwatched: number;
   nextEpisodeId: number | null;
+  /** A Completed Show (CONTEXT.md), listed under "Finalizadas". */
+  completed: boolean;
 }
 
 /** An Episode row joined with its Show's name, for the Backlog and Upcoming views. */
@@ -99,17 +101,22 @@ export function trackedShowsRepository(db: Db) {
       const pending = sql`e.show_id = ts.show_id and e.is_special = 0 and e.aired_at <= ${now}`;
       const unwatched = sql`not exists (select 1 from watch_states w
         where w.user_id = ts.user_id and w.episode_id = e.id and w.watched = 1)`;
-      const rows = await db.all<TrackedShowOverview>(sql`
+      const rows = await db.all<Omit<TrackedShowOverview, 'completed'> & { upcoming: number }>(sql`
         select ts.show_id as "showId", ts.status as "status", s.name as "name",
           s.poster_url as "posterUrl",
           (select count(*) from episodes e where ${pending}) as "aired",
           (select count(*) from episodes e where ${pending} and ${unwatched}) as "unwatched",
           (select e.id from episodes e where ${pending} and ${unwatched}
-            order by e.aired_at, e.season, e.number, e.id limit 1) as "nextEpisodeId"
+            order by e.aired_at, e.season, e.number, e.id limit 1) as "nextEpisodeId",
+          exists (select 1 from episodes e where e.show_id = ts.show_id and e.is_special = 0
+            and e.aired_at > ${now}) as "upcoming"
         from tracked_shows ts join shows s on s.id = ts.show_id
         where ts.user_id = ${userId} ${status ? sql`and ts.status = ${status}` : sql``}
         order by s.name collate nocase, s.id`);
-      return rows;
+      return rows.map(({ upcoming, ...r }) => ({
+        ...r,
+        completed: r.status === 'watching' && r.aired > 0 && r.unwatched === 0 && !upcoming,
+      }));
     },
 
     /**

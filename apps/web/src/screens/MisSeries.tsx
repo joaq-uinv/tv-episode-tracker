@@ -2,15 +2,29 @@ import type { ShowStatus } from '@tet/shared';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { useDebounced, useSearch, useTrackedShows } from '../api/hooks';
-import type { SearchResult } from '../api/types';
+import type { SearchResult, TrackedShowSummary } from '../api/types';
 import { Poster } from '../components/Poster';
 import { LoadError, Loading } from '../components/States';
-import { SHOW_STATUSES, STATUS_TAB_LABEL } from '../lib/status';
+import { STATUS_TAB_LABEL } from '../lib/status';
 import { AddShowSheet } from './AddShowSheet';
 
-/** Tracked Shows by Show Status, plus search to add (design §3.3, FR-10, FR-13). */
+/** A Show Status tab, or "Finalizadas" for Completed Shows (spec FR-15). */
+type Filter = ShowStatus | 'completed';
+
+// "Finalizadas" sits next to "Viendo", where its shows come from.
+const FILTERS: readonly Filter[] = ['watching', 'completed', 'plan_to_watch', 'paused', 'dropped'];
+
+const FILTER_LABEL: Record<Filter, string> = { ...STATUS_TAB_LABEL, completed: 'Finalizadas' };
+
+/** Completed Shows leave "Viendo" for "Finalizadas" until a new Episode is due. */
+function inFilter(s: TrackedShowSummary, f: Filter): boolean {
+  if (f === 'completed') return s.completed;
+  return s.status === f && !s.completed;
+}
+
+/** Tracked Shows by Show Status, plus search to add (design §3.3, FR-10, FR-13, FR-15). */
 export function MisSeries() {
-  const [filter, setFilter] = useState<ShowStatus>('watching');
+  const [filter, setFilter] = useState<Filter>('watching');
   const [query, setQuery] = useState('');
   const deferred = useDebounced(query.trim());
   const [adding, setAdding] = useState<SearchResult | null>(null);
@@ -18,7 +32,7 @@ export function MisSeries() {
   const search = useSearch(deferred);
   const searching = deferred.length >= 2;
   const tracked = new Set(shows.data?.map((s) => s.showId));
-  const visible = shows.data?.filter((s) => s.status === filter) ?? [];
+  const visible = shows.data?.filter((s) => inFilter(s, filter)) ?? [];
 
   return (
     <>
@@ -78,8 +92,8 @@ export function MisSeries() {
       ) : (
         <>
           <div className="segments" role="group" aria-label="Estado">
-            {SHOW_STATUSES.map((s) => {
-              const count = shows.data?.filter((x) => x.status === s).length ?? 0;
+            {FILTERS.map((s) => {
+              const count = shows.data?.filter((x) => inFilter(x, s)).length ?? 0;
               return (
                 <button
                   key={s}
@@ -87,7 +101,7 @@ export function MisSeries() {
                   aria-pressed={filter === s}
                   onClick={() => setFilter(s)}
                 >
-                  {STATUS_TAB_LABEL[s]} <span className="count">{count}</span>
+                  {FILTER_LABEL[s]} <span className="count">{count}</span>
                 </button>
               );
             })}
@@ -95,7 +109,13 @@ export function MisSeries() {
           {shows.isPending && <Loading />}
           {shows.isError && <LoadError error={shows.error} retry={() => void shows.refetch()} />}
           {shows.data && visible.length === 0 && (
-            <p className="muted center">Nada acá todavía. Buscá una serie para agregarla.</p>
+            <p className="muted center">
+              {filter === 'completed'
+                ? 'Acá van las series que viste completas y no tienen capítulos por salir.'
+                : filter === 'watching' && shows.data.some((s) => s.completed)
+                  ? 'Estás al día con todas: las encontrás en Finalizadas.'
+                  : 'Nada acá todavía. Buscá una serie para agregarla.'}
+            </p>
           )}
           <ul className="grid">
             {visible.map((s) => {

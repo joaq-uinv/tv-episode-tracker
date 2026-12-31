@@ -337,7 +337,8 @@ h2 {
   margin-bottom: 16px;
   border-radius: 12px;
   background: var(--surface-2);
-  overflow-x: auto;
+  /* Five segments do not fit one row on a phone: wrap rather than hide one off-screen. */
+  flex-wrap: wrap;
 }
 
 .segments button {

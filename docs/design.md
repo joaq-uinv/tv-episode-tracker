@@ -1,6 +1,6 @@
 # UX & Visual Design — TV Episode Tracker
 
-Status: agreed · Last updated: 2026-12-05
+Status: agreed · Last updated: 2026-12-31
 UI copy is Rioplatense Spanish (`es-AR`); examples below are shown in Spanish as they will appear. Interactive mockup: https://claude.ai/artifact/6yHtDpM7XHz5yJezjKoH7L (sources in [`mockup/`](mockup/)).
 
 ## 1. Principles
@@ -19,7 +19,7 @@ Bottom tab bar (mobile) / left rail (desktop ≥ 900 px), 4 tabs:
 |---|---|---|
 | **Pendientes** | `/` | Backlog grouped by Show; Next Episode on top of each group |
 | **Próximos** | `/proximos` | Episodes airing in the next 14 days, grouped by day |
-| **Mis series** | `/series` | Tracked Shows by Show Status + search to add |
+| **Mis series** | `/series` | Tracked Shows by Show Status, Completed Shows apart (Finalizadas) + search to add |
 | **Ajustes** | `/ajustes` | Account, channels, Trakt, quiet hours, data, system status |
 
 Show detail (`/series/:id`) is pushed over any tab.
@@ -45,7 +45,7 @@ Show detail (`/series/:id`) is pushed over any tab.
 
 ### 3.3 Mis series
 
-- Segmented control: **Viendo** · **Quiero ver** · **Pausadas** · **Abandonadas** (with counts).
+- Segmented control: **Viendo** · **Finalizadas** · **Quiero ver** · **Pausadas** · **Abandonadas** (with counts). **Finalizadas** lists the Completed Shows (spec FR-15), which leave **Viendo** while they are Completed; the segments wrap to a second row on narrow screens; its empty state says "Acá van las series que viste completas y no tienen capítulos por salir.", and an empty **Viendo** whose shows are all Completed says "Estás al día con todas: las encontrás en Finalizadas.". The Show detail hero's "Finalizada" is the Catalog's own status (the show stopped airing), a different thing.
 - Grid of posters (3 columns mobile, 6 desktop) with a progress bar (watched / aired) and an unwatched badge.
 - Search field on top ("Buscar series para agregar…"): results list with poster, year, network, and an **Agregar** button opening a sheet: status picker + "Ya vi hasta…" (season/episode pickers, optional).
 - Long-press / context menu on a poster: change status, quitar.
