@@ -87,14 +87,14 @@ export function traktClient(
     const sentAt = now();
     const res = await post(call, '/oauth/token', body);
     if (!res.ok) {
-      const parsed = await jsonObject(res);
+      const parsed = await jsonObject(res, call);
       const oauthError =
         typeof parsed.error === 'string' && /^[a-z_]{1,64}$/.test(parsed.error)
           ? parsed.error
           : null;
       throw new TraktError(call, res.status, oauthError);
     }
-    const data = await jsonObject(res);
+    const data = await jsonObject(res, call);
     const { access_token, refresh_token, expires_in } = data;
     if (
       typeof access_token !== 'string' ||
@@ -171,7 +171,7 @@ export function traktClient(
         throw new TraktError('user', 0, null, { cause: error });
       }
       if (!res.ok) throw new TraktError('user', res.status);
-      const data = (await jsonObject(res)) as {
+      const data = (await jsonObject(res, 'user')) as {
         user?: { ids?: { uuid?: unknown; slug?: unknown } };
       };
       const uuid = data.user?.ids?.uuid;
@@ -187,11 +187,16 @@ export function traktClient(
 
 /**
  * The response body as an object; {} when it is not JSON or not an object.
- * A body read that fails for another reason (cut at a tick's deadline)
- * is rethrown, so a budget refusal stays recognizable (architecture §8).
+ * A body read that fails (a reset, or a cut at a tick's deadline) is a
+ * TraktError whose cause keeps a budget refusal recognizable (architecture §8).
  */
-async function jsonObject(res: Response): Promise<Record<string, unknown>> {
-  const text = await res.text();
+async function jsonObject(res: Response, call: string): Promise<Record<string, unknown>> {
+  let text: string;
+  try {
+    text = await res.text();
+  } catch (error) {
+    throw new TraktError(call, 0, null, { cause: error });
+  }
   try {
     const body: unknown = JSON.parse(text);
     return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};

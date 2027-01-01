@@ -70,13 +70,13 @@ trakt.post('/oauth/start', requireUser, async (c) => {
 trakt.get('/oauth/callback', async (c) => {
   const back = (result: string) => c.redirect(`/ajustes?trakt=${result}`, 302);
   if (!configured(c.env)) return back('error');
-  const session = await resolveSession(c, c.var.db, Date.now());
-  if (!session) return back('session');
   const param = (name: string) => {
     const value = c.req.query(name);
     return value && value.length <= 512 ? value : undefined;
   };
   try {
+    const session = await resolveSession(c, c.var.db, Date.now());
+    if (!session) return back('session');
     const result = await service(c).finish(
       session.userId,
       { state: param('state'), code: param('code'), error: param('error') },

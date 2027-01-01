@@ -203,6 +203,17 @@ describe('Trakt link (spec FR-60, ADR 0007)', () => {
     expect([...trakt.revoked]).toEqual(['access-1']);
   });
 
+  it('goes back to Ajustes, revoking the fresh token, when something unexpected fails', async () => {
+    const trakt = fakeTrakt();
+    const { userId, c } = await signedIn();
+    const state = (await start(c)).searchParams.get('state')!;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(crypto.subtle, 'encrypt').mockRejectedValue(new Error('boom'));
+    expect(await callback(c, { state, code: 'good-code' })).toBe('/ajustes?trakt=error');
+    expect([...trakt.revoked]).toEqual(['access-1']);
+    expect(await accountOf(userId)).toBeUndefined();
+  });
+
   it('refuses to start while linked, and without the app’s Origin', async () => {
     fakeTrakt();
     const { c } = await signedIn();
@@ -377,6 +388,27 @@ describe('Trakt token refresh (ADR 0007)', () => {
     });
     expect(await racing.refreshIfDue(userId, expiresAt)).toBe('failed');
     expect(trakt.revoked.has('access-2')).toBe(true);
+  });
+
+  it('treats a response cut mid-body as a transient failure', async () => {
+    const { userId, expiresAt } = await linked();
+    const cut = traktLinkService({
+      repos,
+      client: traktClient('test-trakt-client-id', () =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new TypeError('connection reset'));
+              },
+            }),
+          ),
+        ),
+      ),
+      key: KEY,
+    });
+    expect(await cut.refreshIfDue(userId, expiresAt)).toBe('failed');
+    expect((await accountOf(userId))!.status).toBe('active');
   });
 
   it('does not mark needs_relink for a refresh token already replaced', async () => {

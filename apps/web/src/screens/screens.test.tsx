@@ -382,6 +382,20 @@ describe('Ajustes → Trakt', () => {
     expect(await screen.findByText('No se pudo vincular Trakt. Probá de nuevo.')).toBeTruthy();
   });
 
+  it('still offers Desvincular when Trakt is no longer configured', async () => {
+    const answer = server({ linked: true });
+    renderApp('/ajustes', (call) => {
+      const a = answer(call);
+      if (call.path === '/trakt/link' && call.method === 'GET' && a?.body) {
+        return { status: 200, body: { ...(a.body as object), available: false } };
+      }
+      return a;
+    });
+    const section = await trakt();
+    expect(await within(section).findByText(/no está configurado/)).toBeTruthy();
+    expect(within(section).getByRole('button', { name: 'Desvincular' })).toBeTruthy();
+  });
+
   it('offers Reconectar when Trakt refused a refresh', async () => {
     renderApp('/ajustes', server({ linked: true, status: 'needs_relink' }));
     const section = await trakt();
