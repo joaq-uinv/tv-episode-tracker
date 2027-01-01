@@ -1,6 +1,7 @@
 import {
   CatalogDataError,
   CatalogRateLimitError,
+  CatalogUnavailableError,
   type CatalogProvider,
 } from '../../providers/catalog';
 import { TraktError, traktClient, type TraktClient, type WatchedShow } from '../../providers/trakt';
@@ -78,8 +79,10 @@ type Stop = 'budget' | 'later';
  * 3. mark it `ready`: the preview, confirmed or cancelled in Ajustes.
  * Writes nothing the User sees. The caps are per tick, over every User. A
  * User whose work fails is skipped for the tick (the others still run, and
- * the run then fails, so the Owner is told after three in a row). The job
- * cursor is the last User handled.
+ * the run then fails, so the Owner is told after three in a row; the next
+ * pass starts again from the first User). A staged Show that fails 3 units
+ * in a row is settled (not matched, or its history read stops) so it cannot
+ * stall the import. The job cursor is the last User handled.
  */
 export const traktImport: Step = {
   name: 'traktImport',
@@ -104,19 +107,23 @@ export const traktImport: Step = {
     // Per tick, over every User (the Owner's CPU choice is per tick).
     const caps: Caps = { listPages: 0, matches: 0, historyPages: 0 };
     // A User whose work failed does not hold up the others (their refresh
-    // included): the first such error fails the run once every User had a turn.
+    // included): the first such error fails the run, once every User had a
+    // turn or the budget ran out. The pass is not moved back to that User,
+    // which would starve the Users before it: it is retried on the next pass.
     let failure: Error | undefined;
-    let retryAfter = after;
+    const fail = (): never => {
+      progress();
+      throw failure!;
+    };
 
     for (;;) {
-      if (!ctx.budget.has(USERS_COST)) return { cursor: here() };
+      if (!ctx.budget.has(USERS_COST)) return failure ? fail() : { cursor: here() };
       const users = await traktUsers(ctx.db, after, USERS_PAGE);
       if (users.length === 0) {
         if (failure === undefined) return { cursor: null };
-        // Resume at the first User that failed: retried first next tick.
-        after = retryAfter;
-        progress();
-        throw failure;
+        // The next pass starts from the first User again.
+        after = '';
+        return fail();
       }
       for (const user of users) {
         let stop: Stop | undefined;
@@ -124,10 +131,7 @@ export const traktImport: Step = {
           stop = await forUser(user);
         } catch (error) {
           if (budgetCut(error)) throw error;
-          if (failure === undefined) {
-            failure = error instanceof Error ? error : new Error(String(error));
-            retryAfter = after;
-          }
+          failure ??= error instanceof Error ? error : new Error(String(error));
           console.warn(
             JSON.stringify({
               traktImport: 'user skipped this tick',
@@ -135,10 +139,7 @@ export const traktImport: Step = {
             }),
           );
         }
-        if (stop === 'budget') {
-          if (failure !== undefined) after = retryAfter;
-          return { cursor: here() };
-        }
+        if (stop === 'budget') return failure ? fail() : { cursor: here() };
         after = user.userId;
         progress();
       }
@@ -304,6 +305,7 @@ async function importWork(
       } catch (error) {
         // TVmaze asked to slow down: the rest waits for the next tick.
         if (error instanceof CatalogRateLimitError) return 'later';
+        if (!budgetCut(error)) await repo.recordShowFailure(userId, startedAt, show.traktShowId);
         throw error;
       }
       await repo.saveMatch(userId, startedAt, show.traktShowId, showId);
@@ -318,7 +320,13 @@ async function importWork(
       plays = await client.showHistory(token, show.traktShowId, page, HISTORY_LIMIT);
     } catch (error) {
       // Trakt no longer knows the Show: keep the watched list's own dates.
-      if (!(error instanceof TraktError && error.status === 404)) throw error;
+      if (!(error instanceof TraktError && error.status === 404)) {
+        const account = error instanceof TraktError && [401, 429].includes(error.status);
+        if (!account && !budgetCut(error)) {
+          await repo.recordShowFailure(userId, startedAt, show.traktShowId);
+        }
+        throw error;
+      }
       plays = { items: [], pageCount: page, itemCount: null };
     }
     caps.historyPages++;
@@ -367,7 +375,7 @@ export function mergePlays(
 /**
  * The Catalog Show for a Trakt Show, loaded: looked up by TVDB id, then IMDb
  * id (a 404 is no match); null when there is none, or TVmaze answers
- * unusably for it (it is then listed as not matched).
+ * unusably for a Show not loaded yet (it is then listed as not matched).
  */
 async function match(
   ctx: StepContext,
@@ -375,31 +383,46 @@ async function match(
   show: StagedShow,
 ): Promise<number | null> {
   const { tvdb, imdb } = show.externalIds;
-  try {
-    let tvmazeId: number | undefined;
-    if (tvdb !== null) tvmazeId = await catalog.lookup('thetvdb', String(tvdb));
-    if (tvmazeId === undefined && imdb !== null) tvmazeId = await catalog.lookup('imdb', imdb);
-    if (tvmazeId === undefined) return null;
-    const shows = catalogRepository(ctx.db);
-    const row = await shows.showForTvmaze(tvmazeId, show.title);
-    // Loaded once but not refreshed for a day (a Show opened and never
-    // tracked is left out of catalogRefresh): load it again, so Episodes
-    // aired since then can match.
-    if (row.refreshedAt === null || row.refreshedAt <= ctx.now - DAY_MS) {
-      const fetched = await catalog.show(tvmazeId);
-      if (!fetched) return row.refreshedAt === null ? null : row.id;
-      await shows.saveShow(row.id, fetched.show, fetched.episodes, ctx.now);
-    }
-    return row.id;
-  } catch (error) {
-    if (!(error instanceof CatalogDataError)) throw error;
+  const log = (what: string, error: unknown) =>
     console.warn(
       JSON.stringify({
-        traktImport: 'show not matched: catalog answered unusably',
+        traktImport: what,
         traktShowId: show.traktShowId,
         error: describeError(error, envSecrets(ctx.env)),
       }),
     );
+  let tvmazeId: number | undefined;
+  try {
+    if (tvdb !== null) tvmazeId = await catalog.lookup('thetvdb', String(tvdb));
+    if (tvmazeId === undefined && imdb !== null) tvmazeId = await catalog.lookup('imdb', imdb);
+  } catch (error) {
+    if (!(error instanceof CatalogDataError)) throw error;
+    log('show not matched: catalog answered unusably', error);
     return null;
   }
+  if (tvmazeId === undefined) return null;
+  const shows = catalogRepository(ctx.db);
+  const row = await shows.showForTvmaze(tvmazeId, show.title);
+  // Loaded once but not refreshed for a day (a Show opened and never
+  // tracked is left out of catalogRefresh): load it again, so Episodes
+  // aired since then can match. If that reload fails (but for a rate
+  // limit or a budget cut), the copy already held is used.
+  if (row.refreshedAt === null || row.refreshedAt <= ctx.now - DAY_MS) {
+    try {
+      const fetched = await catalog.show(tvmazeId);
+      if (fetched) await shows.saveShow(row.id, fetched.show, fetched.episodes, ctx.now);
+      else if (row.refreshedAt === null) return null;
+    } catch (error) {
+      if (row.refreshedAt === null || error instanceof CatalogRateLimitError || budgetCut(error)) {
+        if (error instanceof CatalogDataError) {
+          log('show not matched: catalog answered unusably', error);
+          return null;
+        }
+        throw error;
+      }
+      if (!(error instanceof CatalogUnavailableError)) throw error;
+      log('show reload failed: using the copy held', error);
+    }
+  }
+  return row.id;
 }

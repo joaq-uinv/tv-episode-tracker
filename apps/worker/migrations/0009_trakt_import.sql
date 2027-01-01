@@ -21,6 +21,7 @@ CREATE TABLE `trakt_import_shows` (
 	`watched` text NOT NULL,
 	`match` text DEFAULT 'pending' NOT NULL,
 	`history_page` integer,
+	`attempts` integer DEFAULT 0 NOT NULL,
 	PRIMARY KEY(`user_id`, `trakt_show_id`),
 	FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`show_id`) REFERENCES `shows`(`id`) ON UPDATE no action ON DELETE no action,

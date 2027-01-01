@@ -69,6 +69,19 @@ async function snapshotB({ db, b }: TwoUsers) {
   };
 }
 
+/** Links a Trakt account for `userId` (imports start only for a linked account). */
+async function linkTrakt(db: TwoUsers['db'], userId: string) {
+  await db.insert(traktAccounts).values({
+    userId,
+    traktUserUuid: `uuid-${userId}`,
+    traktUserSlug: 'a',
+    redirectUri: 'r',
+    accessTokenEnc: 'x',
+    refreshTokenEnc: 'y',
+    expiresAt: 1,
+  });
+}
+
 /** A User created before any other, so neither A nor B is the Owner. */
 async function seedEarliestUser(db: TwoUsers['db']) {
   await db
@@ -321,7 +334,8 @@ const cases: IsolationCase[] = [
   {
     covers: 'traktImport.start',
     name: 'starts A’s own import, leaving B’s ready one and its staged Shows',
-    async run({ repos, a }) {
+    async run({ db, repos, a }) {
+      await linkTrakt(db, a);
       expect(await repos.traktImport.start(a, 'reimport', 1, true)).toBe(true);
       expect(await repos.traktImport.get(a)).toMatchObject({ status: 'running' });
     },
@@ -329,7 +343,8 @@ const cases: IsolationCase[] = [
   {
     covers: 'traktImport.saveListPage',
     name: 'stages for A only, even a first page (which clears staged rows)',
-    async run({ repos, a, bTraktShowId }) {
+    async run({ db, repos, a, bTraktShowId }) {
+      await linkTrakt(db, a);
       await repos.traktImport.start(a, 'import', 1);
       const show = {
         traktShowId: bTraktShowId,
@@ -376,6 +391,15 @@ const cases: IsolationCase[] = [
       await repos.traktImport.saveMatch(a, 5_000, bTraktShowId, null);
       const [row] = await db.select({ t: shows.traktId }).from(shows).where(eq(shows.id, showId));
       expect(row?.t).toBeNull();
+    },
+  },
+  {
+    covers: 'traktImport.recordShowFailure',
+    name: 'neither counts nor settles B’s staged Show',
+    async run({ repos, a, bTraktShowId }) {
+      for (let i = 0; i < 3; i++) {
+        expect(await repos.traktImport.recordShowFailure(a, 5_000, bTraktShowId)).toBe(false);
+      }
     },
   },
   {

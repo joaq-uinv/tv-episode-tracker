@@ -468,18 +468,79 @@ describe('traktImport step', () => {
     expect([first, second]).toEqual(expect.arrayContaining(matched.map((m) => m.u)));
   });
 
-  it('skips a User whose import fails, still working for the others, and fails the run', async () => {
+  it('skips a User whose import keeps failing, tick after tick, still working for the others', async () => {
     const fake = fakeApis();
-    const broken = await linkedUser({
+    fake.refreshTokens.add('refresh-1');
+    // Sorted before the broken User: its refresh (due later) must still run.
+    const before = await linkedUser({
       id: `user-0-${crypto.randomUUID()}`,
+      syncStartedAt: T0 - DAY,
+    });
+    const broken = await linkedUser({
+      id: `user-1-${crypto.randomUUID()}`,
       accessToken: 'access-broken',
     });
-    const fine = await linkedUser({ id: `user-1-${crypto.randomUUID()}` });
+    const after = await linkedUser({ id: `user-2-${crypto.randomUUID()}` });
     await seedCatalog(fake);
-    const result = await tick();
-    expect(result.failed).toEqual(['traktImport']);
+    for (let i = 0; i < 3; i++) {
+      const result = await tick(T0 + i * 5 * 60_000);
+      expect(result.failed).toEqual(['traktImport']);
+    }
     expect(await importOf(broken)).toMatchObject({ status: 'running', showsTotal: 0 });
-    expect(await importOf(fine)).toMatchObject({ status: 'running', showsTotal: 3 });
+    expect(await importOf(after)).toMatchObject({ status: 'ready', showsTotal: 3 });
+    // The first User's token comes due: the next pass still reaches it.
+    await db
+      .update(traktAccounts)
+      .set({ expiresAt: T0 + DAY })
+      .where(eq(traktAccounts.userId, before));
+    await tick(T0 + 20 * 60_000);
+    expect(fake.calls.filter((c) => c.includes('/oauth/token'))).toHaveLength(1);
+    expect(fake.refreshTokens).toEqual(new Set(['refresh-new']));
+  });
+
+  it('settles a Show the Catalog keeps failing for, so the import still gets ready', async () => {
+    const fake = fakeApis();
+    const userId = await linkedUser();
+    await seedCatalog(fake);
+    // "Dos" needs loading; TVmaze answers 503 for it every time.
+    const failing = [...fake.tvmaze.keys()][1]!;
+    fake.tvmaze.delete(failing);
+    vi.mocked(globalThis.fetch).mockImplementation(
+      ((original) => (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes(`/shows/${failing}`)) {
+          return Promise.resolve(new Response('{}', { status: 503 }));
+        }
+        return original(input, init);
+      })(vi.mocked(globalThis.fetch).getMockImplementation()!),
+    );
+    for (let i = 0; i < 6; i++) await tick(T0 + i * 5 * 60_000);
+    expect(await importOf(userId)).toMatchObject({ status: 'ready' });
+    const preview = await repos.traktImport.preview(userId);
+    expect(preview.matched.map((m) => m.name)).toEqual(['Uno']);
+    expect(preview.notMatched.map((n) => n.title).sort()).toEqual(['Dos', 'Ninguna']);
+  });
+
+  it('uses the Catalog copy it holds when reloading a stale Show fails', async () => {
+    const fake = fakeApis();
+    const userId = await linkedUser();
+    const { oneId } = await seedCatalog(fake);
+    await db
+      .update(shows)
+      .set({ refreshedAt: T0 - 2 * DAY })
+      .where(eq(shows.id, oneId));
+    const uno = [...fake.tvmaze.keys()][0]!;
+    fake.tvmaze.set(uno, { show: fake.tvmaze.get(uno)!.show, episodes: 'broken' as never });
+    for (let i = 0; i < 3; i++) await tick(T0 + i * 5 * 60_000);
+    expect((await repos.traktImport.preview(userId)).matched.map((m) => m.name)).toContain('Uno');
+  });
+
+  it('refuses a watched page whose items it cannot read, rather than an empty history', async () => {
+    const fake = fakeApis();
+    const userId = await linkedUser();
+    fake.watched = [{ ids: { trakt: 'x' as never }, title: 'Rara', seasons: [] }];
+    expect((await tick()).failed).toEqual(['traktImport']);
+    expect(await importOf(userId)).toMatchObject({ status: 'running', showsTotal: 0 });
   });
 
   it('writes nothing for an import that was cancelled, replaced or unlinked meanwhile', async () => {

@@ -257,6 +257,8 @@ export const traktImportShows = sqliteTable(
       .notNull(),
     match: text('match', { enum: TRAKT_MATCHES }).notNull().default('pending'),
     historyPage: integer('history_page'),
+    /** Failed units in a row for this Show; settled after 3 (it cannot stall the import). */
+    attempts: integer('attempts').notNull().default(0),
   },
   (t) => [
     primaryKey({ columns: [t.userId, t.traktShowId] }),

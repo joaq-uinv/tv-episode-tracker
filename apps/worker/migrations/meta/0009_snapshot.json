@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "a42533fe-fd67-4331-9c65-f6da41a1553c",
+  "id": "eb11856b-24e1-4f87-a9b3-c50fc5c02417",
   "prevId": "77dbf51d-abf6-4b89-8de2-098330747fea",
   "tables": {
     "alert_episodes": {
@@ -1484,6 +1484,14 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         }
       },
       "indexes": {},

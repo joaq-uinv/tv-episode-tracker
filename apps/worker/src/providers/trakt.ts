@@ -275,6 +275,10 @@ export function traktClient(
           },
         ];
       });
+      // Items of a shape this client cannot read: not an empty page.
+      if (body.length > 0 && items.length === 0) {
+        throw new TraktError('watched', res.status, 'bad_response');
+      }
       return { items, ...pagination(res) };
     },
 

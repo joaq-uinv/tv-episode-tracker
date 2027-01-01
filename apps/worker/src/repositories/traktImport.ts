@@ -94,6 +94,9 @@ const UNMATCHED_EPISODES = `
         and e.number = (j.value ->> 'n') and e.is_special = 0))
   group by s.trakt_show_id`;
 
+/** Failed units in a row after which a staged Show is settled (recordShowFailure). */
+export const MAX_SHOW_ATTEMPTS = 3;
+
 /** SQL: the User's (?1) import that started at `startedAt` is still `running`. */
 const running = (startedAt: number) =>
   `exists (select 1 from trakt_imports where user_id = ?1 and status = 'running'
@@ -129,38 +132,33 @@ export function traktImportRepository(db: Db) {
       now: number,
       replace = false,
     ): Promise<boolean> {
-      const values = {
-        userId,
-        kind,
-        status: 'running' as const,
-        cursor: null,
-        passActivitiesAt: null,
-        passItemCount: null,
-        showsTotal: 0,
-        showsDone: 0,
-        startedAt: now,
-        readyAt: null,
-      };
-      const insert = db.insert(traktImports).values(values);
-      const [, rows] = await db.batch([
+      const [, inserted] = await d1.batch([
         // Leftovers of an earlier import (none normally: confirm and cancel delete them).
-        db.delete(traktImportShows).where(
-          and(
-            eq(traktImportShows.userId, userId),
-            sql`not exists (select 1 from trakt_imports where user_id = ${userId}
-                and status in ('running', 'ready'))`,
-          ),
-        ),
-        replace
-          ? insert
-              .onConflictDoUpdate({
-                target: traktImports.userId,
-                set: values,
-                setWhere: sql`${traktImports.status} not in ('running', 'ready')`,
-              })
-              .returning({ userId: traktImports.userId })
-          : insert.onConflictDoNothing().returning({ userId: traktImports.userId }),
+        d1
+          .prepare(
+            `delete from trakt_import_shows where user_id = ?1 and not exists
+               (select 1 from trakt_imports where user_id = ?1 and status in ('running', 'ready'))`,
+          )
+          .bind(userId),
+        // Only for a linked account: an unlink meanwhile starts nothing.
+        d1
+          .prepare(
+            `insert into trakt_imports (user_id, kind, status, started_at)
+             select ?1, ?2, 'running', ?3 where exists
+               (select 1 from trakt_accounts where user_id = ?1)
+             on conflict (user_id) do ${
+               replace
+                 ? `update set kind = excluded.kind, status = 'running', cursor = null,
+                      pass_activities_at = null, pass_item_count = null, shows_total = 0,
+                      shows_done = 0, started_at = excluded.started_at, ready_at = null
+                    where trakt_imports.status not in ('running', 'ready')`
+                 : 'nothing'
+             }
+             returning user_id`,
+          )
+          .bind(userId, kind, now),
       ]);
+      const rows = inserted!.results;
       return rows.length > 0;
     },
 
@@ -289,7 +287,7 @@ export function traktImportRepository(db: Db) {
       const guard = running(startedAt);
       const update = d1
         .prepare(
-          `update trakt_import_shows set match = ?3, show_id = ?4, history_page = ?5
+          `update trakt_import_shows set match = ?3, show_id = ?4, history_page = ?5, attempts = 0
            where user_id = ?1 and trakt_show_id = ?2 and ${guard}`,
         )
         .bind(
@@ -316,6 +314,41 @@ export function traktImportRepository(db: Db) {
       await d1.batch(statements);
     },
 
+    /**
+     * Records a failed unit (match or history page) of a staged Show. After
+     * MAX_SHOW_ATTEMPTS in a row the Show is settled, so one Show the
+     * Catalog or Trakt keeps failing for cannot stall the import: a pending
+     * match becomes not matched; a history read stops, keeping the watched
+     * list's dates. Answers whether it settled the Show.
+     */
+    async recordShowFailure(
+      userId: UserId,
+      startedAt: number,
+      traktShowId: number,
+    ): Promise<boolean> {
+      const guard = running(startedAt);
+      const [, settled] = await d1.batch([
+        d1
+          .prepare(
+            `update trakt_import_shows set attempts = attempts + 1
+             where user_id = ?1 and trakt_show_id = ?2 and ${guard}`,
+          )
+          .bind(userId, traktShowId),
+        d1
+          .prepare(
+            `update trakt_import_shows set attempts = 0,
+               match = case when match = 'pending' then 'not_matched' else match end,
+               show_id = case when match = 'pending' then null else show_id end,
+               history_page = null
+             where user_id = ?1 and trakt_show_id = ?2 and attempts >= ?3 and ${guard}
+             returning trakt_show_id`,
+          )
+          .bind(userId, traktShowId, MAX_SHOW_ATTEMPTS),
+        countDone(userId, startedAt),
+      ]);
+      return (settled?.results.length ?? 0) > 0;
+    },
+
     /** Stores a Show's watched Episodes after a history page, and the next page (null: done). */
     async saveHistory(
       userId: UserId,
@@ -327,7 +360,7 @@ export function traktImportRepository(db: Db) {
       await d1.batch([
         d1
           .prepare(
-            `update trakt_import_shows set watched = json(?3), history_page = ?4
+            `update trakt_import_shows set watched = json(?3), history_page = ?4, attempts = 0
              where user_id = ?1 and trakt_show_id = ?2 and ${running(startedAt)}`,
           )
           .bind(userId, traktShowId, JSON.stringify(watched), nextPage),
