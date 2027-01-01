@@ -184,6 +184,20 @@ h2 {
   justify-content: flex-end;
 }
 
+/* A plain list inside a sheet (Trakt import preview, "Sin coincidencia") */
+.plain-list {
+  list-style: none;
+  margin: 8px 0 16px;
+  padding: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.plain-list li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
 .screen-header {
   margin-bottom: 16px;
 }

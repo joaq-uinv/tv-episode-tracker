@@ -31,6 +31,19 @@ export function catalogRepository(db: Db) {
       return new Map(rows.map((r) => [r.tvmazeId, r.id]));
     },
 
+    /**
+     * The Show with this Catalog id, recorded with `name` if it is new (the
+     * Trakt import's match); an existing row is left as it is.
+     */
+    async showForTvmaze(tvmazeId: number, name: string): Promise<ShowRow> {
+      const [row] = await db
+        .insert(shows)
+        .values({ tvmazeId, name })
+        .onConflictDoUpdate({ target: shows.tvmazeId, set: { tvmazeId: sql`excluded.tvmaze_id` } })
+        .returning();
+      return row!;
+    },
+
     async show(showId: number): Promise<ShowRow | undefined> {
       const [row] = await db.select().from(shows).where(eq(shows.id, showId));
       return row;

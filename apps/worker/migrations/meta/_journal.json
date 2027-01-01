@@ -64,6 +64,13 @@
       "when": 1798829347647,
       "tag": "0008_trakt_link",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798837859661,
+      "tag": "0009_trakt_import",
+      "breakpoints": true
     }
   ]
 }

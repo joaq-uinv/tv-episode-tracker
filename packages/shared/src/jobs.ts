@@ -9,6 +9,7 @@ export const JOBS = [
   { job: 'detectAired', label: 'Detección de estrenos' },
   { job: 'detectPostponed', label: 'Detección de postergaciones' },
   { job: 'catalogRefresh', label: 'Actualización del catálogo' },
+  { job: 'traktImport', label: 'Importación de Trakt' },
   { job: 'weeklyDigest', label: 'Resumen semanal' },
   { job: 'housekeeping', label: 'Limpieza' },
 ] as const;

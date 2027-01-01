@@ -1,6 +1,13 @@
 import { and, eq, gt } from 'drizzle-orm';
 import type { Db } from '../db/client';
-import { traktAccounts, traktOauthStates } from '../db/schema';
+import {
+  syncIssues,
+  traktAccounts,
+  traktImports,
+  traktImportShows,
+  traktOauthStates,
+  traktOutbox,
+} from '../db/schema';
 import type { UserId } from './userId';
 
 export type TraktAccount = typeof traktAccounts.$inferSelect;
@@ -126,15 +133,20 @@ export function traktRepository(db: Db) {
     },
 
     /**
-     * Unlink: deletes the account and the User's sign-ins in progress in one
-     * batch, answering the deleted row (for the revoke) if there was one.
-     * The outbox, reconcile set, import and Trakt sync issues join this
-     * batch when their tables exist (architecture §6, `DELETE /trakt/link`).
+     * Unlink: deletes the account, the User's sign-ins in progress, outbox,
+     * import (with its staged Shows) and sync issues in one batch, answering
+     * the deleted row (for the revoke) if there was one. The reconcile set
+     * joins this batch when its table exists (architecture §6,
+     * `DELETE /trakt/link`).
      */
     async unlink(userId: UserId): Promise<TraktAccount | undefined> {
       const [deleted] = await db.batch([
         db.delete(traktAccounts).where(eq(traktAccounts.userId, userId)).returning(),
         db.delete(traktOauthStates).where(eq(traktOauthStates.userId, userId)),
+        db.delete(traktOutbox).where(eq(traktOutbox.userId, userId)),
+        db.delete(traktImportShows).where(eq(traktImportShows.userId, userId)),
+        db.delete(traktImports).where(eq(traktImports.userId, userId)),
+        db.delete(syncIssues).where(eq(syncIssues.userId, userId)),
       ]);
       return deleted[0];
     },

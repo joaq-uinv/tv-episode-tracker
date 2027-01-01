@@ -6,6 +6,7 @@ import { keys, useMe, useTraktLink, useUnlinkTrakt } from '../api/hooks';
 import { Sheet } from '../components/Sheet';
 import { useSnackbar } from '../components/Snackbar';
 import { dateLabel } from '../lib/format';
+import { TraktImport } from './TraktImport';
 
 /** What the Worker's callback did (`/ajustes?trakt=…`), in words. */
 const RESULTS: Record<string, string> = {
@@ -22,8 +23,9 @@ const RESULTS: Record<string, string> = {
 
 /**
  * Ajustes → Trakt (design §3.5, spec FR-60): link with Trakt's sign-in
- * (PKCE, done by the Worker), reconnect after a refused refresh, unlink.
- * The import, last sync and "Sin coincidencia" arrive with their slices.
+ * (PKCE, done by the Worker), reconnect after a refused refresh, unlink,
+ * and the import with its preview (TraktImport). The last sync arrives with
+ * the pull slice.
  */
 export function TraktSettings() {
   const qc = useQueryClient();
@@ -137,6 +139,7 @@ export function TraktSettings() {
           </button>
           {unlinkButton}
         </div>
+        <TraktImport canStart={false} />
       </>
     );
   }
@@ -149,6 +152,7 @@ export function TraktSettings() {
           {link.data.linkedAt !== null &&
             ` desde el ${dateLabel(link.data.linkedAt, me.data?.timeZone ?? 'UTC')}`}
         </p>
+        <TraktImport canStart />
         {unlinkButton}
       </>
     );

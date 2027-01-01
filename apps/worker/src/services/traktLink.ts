@@ -35,7 +35,7 @@ async function pkceChallenge(verifier: string) {
 }
 
 export function traktLinkService(deps: {
-  repos: Pick<Repositories, 'trakt'>;
+  repos: Pick<Repositories, 'trakt' | 'traktImport'>;
   client: TraktClient;
   /** TOKEN_ENCRYPTION_KEY, already checked usable. */
   key: string;
@@ -76,7 +76,16 @@ export function traktLinkService(deps: {
         { traktUserUuid: traktUser.uuid, traktUserSlug: traktUser.slug, redirectUri, ...sealed },
         now,
       );
-      if (inserted) return 'linked';
+      if (inserted) {
+        // A first link starts the import (spec FR-61). If this write fails,
+        // the traktImport step starts it on its next tick all the same.
+        try {
+          await repos.traktImport.start(userId, 'import', now);
+        } catch {
+          // Linked all the same; see above.
+        }
+        return 'linked';
+      }
     }
     const reconnected = await repos.trakt.reconnect(userId, traktUser.uuid, {
       traktUserSlug: traktUser.slug,
@@ -115,8 +124,8 @@ export function traktLinkService(deps: {
      * User started, unexpired and unused. A first link stores the account;
      * a link for an existing account (`needs_relink` or not) only replaces
      * the tokens, and only for the same Trakt user: another Trakt account is
-     * refused and its fresh token revoked (ADR 0007). No import starts here
-     * yet: that arrives with the import step (docs/plan.md, Phase 2).
+     * refused and its fresh token revoked (ADR 0007). A first link starts
+     * an import; a reconnect does not.
      */
     async finish(
       userId: UserId,
@@ -182,6 +191,11 @@ export function traktLinkService(deps: {
         return false;
       }
       return revokeQuietly(accessToken);
+    },
+
+    /** The account's access token, decrypted; throws TokenDecryptError if unreadable. */
+    accessToken(userId: UserId, account: Pick<TraktAccount, 'accessTokenEnc'>): Promise<string> {
+      return decryptToken(key, account.accessTokenEnc, aad(userId, 'access'));
     },
 
     /**

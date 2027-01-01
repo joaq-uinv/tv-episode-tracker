@@ -159,8 +159,8 @@ export const TRAKT_ACCOUNT_STATUSES = ['active', 'needs_relink'] as const;
  * Tokens are stored encrypted (AES-GCM, security/tokenCrypto.ts). The
  * refresh token is single-use, so every refresh replaces both. The Trakt
  * user is identified by its `uuid` (a username, and so the slug, can
- * change); the slug is kept for display. The sync columns (cursors, reconcile
- * pass) arrive with the steps that use them.
+ * change); the slug is kept for display. The remaining sync columns (pull's
+ * activity, the reconcile pass) arrive with the steps that use them.
  */
 export const traktAccounts = sqliteTable(
   'trakt_accounts',
@@ -180,8 +180,153 @@ export const traktAccounts = sqliteTable(
     /** When the access token expires (epoch ms). */
     expiresAt: integer('expires_at').notNull(),
     linkedAt: integer('linked_at').notNull().default(now),
+    /** Where pull starts (epoch ms): the first confirmed import's start. */
+    historyCursor: integer('history_cursor'),
+    /** The previous reconcile; the first confirm counts as one (ADR 0007). */
+    lastReconcileAt: integer('last_reconcile_at'),
   },
   (t) => [check('trakt_accounts_status_check', oneOf(t.status, TRAKT_ACCOUNT_STATUSES))],
+);
+
+export const TRAKT_IMPORT_KINDS = ['import', 'reimport'] as const;
+export const TRAKT_IMPORT_STATUSES = [
+  'running',
+  'ready',
+  'confirmed',
+  'cancelled',
+  'failed',
+] as const;
+
+/**
+ * A User's Trakt import (spec FR-61, ADR 0007), one row per User: the
+ * `traktImport` step reads Trakt into `trakt_import_shows` while it is
+ * `running`, then it is `ready` (the preview) until the User confirms or
+ * cancels. `cursor` is the step's place (JSON: the watched list's page,
+ * then the staged Shows). `pass_activities_at` and `pass_item_count` are
+ * Trakt's episode activity and the watched list's item count when the
+ * listing started: if either changed by its last page, it starts again.
+ */
+export const traktImports = sqliteTable(
+  'trakt_imports',
+  {
+    userId: text('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: TRAKT_IMPORT_KINDS }).notNull(),
+    status: text('status', { enum: TRAKT_IMPORT_STATUSES }).notNull(),
+    cursor: text('cursor'),
+    passActivitiesAt: text('pass_activities_at'),
+    passItemCount: integer('pass_item_count'),
+    showsTotal: integer('shows_total').notNull().default(0),
+    showsDone: integer('shows_done').notNull().default(0),
+    startedAt: integer('started_at').notNull(),
+    readyAt: integer('ready_at'),
+  },
+  (t) => [
+    index('trakt_imports_ready_idx').on(t.status, t.readyAt),
+    check('trakt_imports_kind_check', oneOf(t.kind, TRAKT_IMPORT_KINDS)),
+    check('trakt_imports_status_check', oneOf(t.status, TRAKT_IMPORT_STATUSES)),
+  ],
+);
+
+export const TRAKT_MATCHES = ['pending', 'matched', 'not_matched'] as const;
+
+/**
+ * The staged Shows of the import in progress: one per Show watched on
+ * Trakt, with its ids and its watched Episodes (`watched`: JSON array of
+ * `{ s, n, w }`, season, number and first watched instant or null). `match`
+ * is settled by looking the Show up in the Catalog; `history_page` is the
+ * next page of its Trakt history to read for first watched dates (null:
+ * none left). Deleted on confirm or cancel.
+ */
+export const traktImportShows = sqliteTable(
+  'trakt_import_shows',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    traktShowId: integer('trakt_show_id').notNull(),
+    showId: integer('show_id').references(() => shows.id),
+    title: text('title').notNull(),
+    year: integer('year'),
+    externalIds: text('external_ids', { mode: 'json' })
+      .$type<{ tvdb: number | null; imdb: string | null; tmdb: number | null }>()
+      .notNull(),
+    watched: text('watched', { mode: 'json' })
+      .$type<{ s: number; n: number; w: number | null }[]>()
+      .notNull(),
+    match: text('match', { enum: TRAKT_MATCHES }).notNull().default('pending'),
+    historyPage: integer('history_page'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.traktShowId] }),
+    check('trakt_import_shows_match_check', oneOf(t.match, TRAKT_MATCHES)),
+  ],
+);
+
+export const OUTBOX_ACTIONS = ['add', 'remove'] as const;
+export const OUTBOX_STATUSES = ['pending', 'done', 'failed'] as const;
+
+/**
+ * Watched changes to send to Trakt (spec FR-62, architecture §4). For now
+ * only a first confirmed import queues items (the app's marks that Trakt
+ * lacks); nothing sends them until the push step exists (plan, Phase 2).
+ */
+export const traktOutbox = sqliteTable(
+  'trakt_outbox',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    episodeId: integer('episode_id')
+      .notNull()
+      .references(() => episodes.id),
+    action: text('action', { enum: OUTBOX_ACTIONS }).notNull(),
+    changedAt: integer('changed_at').notNull(),
+    /** The play's instant sent to Trakt, for `add`. */
+    watchedAt: integer('watched_at'),
+    status: text('status', { enum: OUTBOX_STATUSES }).notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: integer('next_attempt_at'),
+    lastError: text('last_error'),
+  },
+  (t) => [
+    index('trakt_outbox_user_status_idx').on(t.userId, t.status, t.nextAttemptAt),
+    index('trakt_outbox_user_episode_idx').on(t.userId, t.episodeId),
+    check('trakt_outbox_action_check', oneOf(t.action, OUTBOX_ACTIONS)),
+    check('trakt_outbox_status_check', oneOf(t.status, OUTBOX_STATUSES)),
+  ],
+);
+
+export const SYNC_ISSUE_KINDS = ['show_not_matched', 'episode_not_matched'] as const;
+
+/**
+ * What Trakt Sync could not match (Ajustes → "Sin coincidencia"). A Show
+ * not found in the Catalog is one row; a matched Show's Episodes with no
+ * Catalog match are one row for that Show, listed in `details`. A
+ * Re-import updates rows instead of adding them, and resolves the ones it
+ * no longer finds.
+ */
+export const syncIssues = sqliteTable(
+  'sync_issues',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: SYNC_ISSUE_KINDS }).notNull(),
+    externalRef: text('external_ref').notNull(),
+    details: text('details', { mode: 'json' })
+      .$type<{ title: string; year: number | null; episodes?: string[] }>()
+      .notNull(),
+    createdAt: integer('created_at').notNull(),
+    resolvedAt: integer('resolved_at'),
+  },
+  (t) => [
+    uniqueIndex('sync_issues_ref_idx').on(t.userId, t.kind, t.externalRef),
+    check('sync_issues_kind_check', oneOf(t.kind, SYNC_ISSUE_KINDS)),
+  ],
 );
 
 /**

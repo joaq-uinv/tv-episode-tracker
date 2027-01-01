@@ -173,6 +173,41 @@ export function tvmazeProvider(
       return { show: parsed, episodes: episodes(eps) };
     },
 
+    /**
+     * TVmaze answers a lookup with a 301 to the Show; the redirect is not
+     * followed, so a lookup is one subrequest: the id is read from its
+     * `Location` (architecture §8, `traktImport`). A 404 is no match.
+     */
+    async lookup(by, id) {
+      let res: Response;
+      try {
+        res = await fetcher(`${BASE}/lookup/shows?${by}=${encodeURIComponent(id)}`, {
+          headers: { 'User-Agent': USER_AGENT },
+          redirect: 'manual',
+        });
+      } catch (error) {
+        throw new CatalogUnavailableError(`TVmaze unreachable: ${String(error)}`, 30, {
+          cause: error,
+        });
+      }
+      await res.body?.cancel();
+      if (res.status === 404) return undefined;
+      if (res.status === 429) {
+        const after = Number(res.headers.get('Retry-After'));
+        throw new CatalogRateLimitError(after > 0 ? after : 10);
+      }
+      if (res.status === 301 || res.status === 302) {
+        const match = /\/shows\/(\d{1,10})\/?$/.exec(res.headers.get('Location') ?? '');
+        if (match) return Number(match[1]);
+        throw new CatalogDataError('TVmaze lookup redirect without a Show id');
+      }
+      const Err =
+        res.status < 500 && !OUTAGE_4XX.has(res.status)
+          ? CatalogDataError
+          : CatalogUnavailableError;
+      throw new Err(`TVmaze lookup answered ${res.status}`);
+    },
+
     async updatedShows(since) {
       const body = await get(`/updates/shows?since=${since}`);
       const out = new Map<number, number>();

@@ -4,6 +4,7 @@ import { detectAired } from './detectAired';
 import { detectPostponed } from './detectPostponed';
 import type { Step } from './dispatcher';
 import { housekeeping } from './housekeeping';
+import { traktImport } from './traktImport';
 import { weeklyDigest } from './weeklyDigest';
 
 /**
@@ -15,6 +16,7 @@ export const STEPS: Step[] = [
   detectAired,
   detectPostponed,
   catalogRefresh,
+  traktImport,
   weeklyDigest,
   housekeeping,
 ];

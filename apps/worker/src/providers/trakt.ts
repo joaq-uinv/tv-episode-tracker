@@ -1,6 +1,7 @@
 /**
- * Trakt API client, for now the OAuth part (ADR 0007): PKCE sign-in, token
- * exchange and refresh, revoke, and the signed-in user. OAuth routes live on
+ * Trakt API client (ADR 0007): PKCE sign-in, token exchange and refresh,
+ * revoke, the signed-in user, and the reads of the import (episode
+ * activity, the watched Shows, a Show's history). OAuth routes live on
  * auth.trakt.tv, every other call on api.trakt.tv. There is no Client
  * Secret. Each call is one subrequest. Tokens never appear in an error.
  */
@@ -32,6 +33,8 @@ export class TraktError extends Error {
     readonly status: number,
     readonly oauthError: string | null = null,
     options?: { cause: unknown },
+    /** Seconds Trakt asked to wait (a 429's `Retry-After`). */
+    readonly retryAfter: number | null = null,
   ) {
     super(`Trakt ${call} failed: ${status}${oauthError ? ` ${oauthError}` : ''}`, options);
     this.name = 'TraktError';
@@ -50,6 +53,43 @@ export interface TraktClient {
   refresh(input: { refreshToken: string; redirectUri: string }): Promise<TraktTokens>;
   revoke(accessToken: string): Promise<void>;
   user(accessToken: string): Promise<TraktUser>;
+  /** `episodes.watched_at` of `/sync/last_activities` (null if absent). */
+  episodeActivity(accessToken: string): Promise<string | null>;
+  /** One page of `/sync/watched/shows`. */
+  watchedShows(accessToken: string, page: number, limit: number): Promise<Page<WatchedShow>>;
+  /** One page of `/sync/history/shows/:id`: every play of that Show's Episodes. */
+  showHistory(
+    accessToken: string,
+    traktShowId: number,
+    page: number,
+    limit: number,
+  ): Promise<Page<Play>>;
+}
+
+export interface Page<T> {
+  items: T[];
+  /** From `X-Pagination-Page-Count` (at least 1). */
+  pageCount: number;
+  /** From `X-Pagination-Item-Count` (null if absent). */
+  itemCount: number | null;
+}
+
+export interface WatchedShow {
+  traktId: number;
+  title: string;
+  year: number | null;
+  tvdb: number | null;
+  imdb: string | null;
+  tmdb: number | null;
+  /** Watched Episodes with Trakt's last watched instant (epoch ms, or null). */
+  episodes: { season: number; number: number; lastWatchedAt: number | null }[];
+}
+
+export interface Play {
+  season: number;
+  number: number;
+  /** Epoch ms. */
+  watchedAt: number;
 }
 
 /**
@@ -182,6 +222,134 @@ export function traktClient(
       // Only the ids are kept: the settings also carry the e-mail, never stored.
       return { uuid: uuid.slice(0, 64), slug: slug.slice(0, 64) };
     },
+
+    async episodeActivity(accessToken) {
+      const { body } = await apiGet('activity', '/sync/last_activities', accessToken);
+      const at = obj(obj(body)?.episodes)?.watched_at;
+      return typeof at === 'string' && at.length <= 64 ? at : null;
+    },
+
+    async watchedShows(accessToken, page, limit) {
+      // If a page comes without seasons (the default shape changed before, ADR
+      // 0007), the Show's history still gives its Episodes.
+      const { body, res } = await apiGet(
+        'watched',
+        `/sync/watched/shows?page=${page}&limit=${limit}`,
+        accessToken,
+      );
+      const items = (Array.isArray(body) ? body : []).flatMap((raw): WatchedShow[] => {
+        const show = obj(obj(raw)?.show);
+        const ids = obj(show?.ids);
+        const traktId = int(ids?.trakt);
+        const title = typeof show?.title === 'string' ? show.title.slice(0, 200) : null;
+        if (traktId === null || title === null) return [];
+        const episodes: WatchedShow['episodes'] = [];
+        const seasons = obj(raw)?.seasons;
+        for (const season of Array.isArray(seasons) ? seasons : []) {
+          const s = int(obj(season)?.number);
+          const eps = obj(season)?.episodes;
+          if (s === null || !Array.isArray(eps)) continue;
+          for (const ep of eps) {
+            const n = int(obj(ep)?.number);
+            if (n === null) continue;
+            episodes.push({
+              season: s,
+              number: n,
+              lastWatchedAt: instant(obj(ep)?.last_watched_at),
+            });
+          }
+        }
+        const imdb = ids?.imdb;
+        return [
+          {
+            traktId,
+            title,
+            year: int(show?.year),
+            tvdb: int(ids?.tvdb),
+            imdb: typeof imdb === 'string' && /^tt\d{1,12}$/.test(imdb) ? imdb : null,
+            tmdb: int(ids?.tmdb),
+            episodes,
+          },
+        ];
+      });
+      return { items, ...pagination(res) };
+    },
+
+    async showHistory(accessToken, traktShowId, page, limit) {
+      const { body, res } = await apiGet(
+        'history',
+        `/sync/history/shows/${traktShowId}?page=${page}&limit=${limit}`,
+        accessToken,
+      );
+      const items = (Array.isArray(body) ? body : []).flatMap((raw): Play[] => {
+        const ep = obj(obj(raw)?.episode);
+        const season = int(ep?.season);
+        const number = int(ep?.number);
+        const watchedAt = instant(obj(raw)?.watched_at);
+        return season === null || number === null || watchedAt === null
+          ? []
+          : [{ season, number, watchedAt }];
+      });
+      return { items, ...pagination(res) };
+    },
+  };
+
+  /** A signed-in GET on api.trakt.tv; any answer but 2xx is a TraktError. */
+  async function apiGet(call: string, path: string, accessToken: string) {
+    let res: Response;
+    try {
+      res = await fetcher(`${TRAKT_API}${path}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': USER_AGENT,
+          'trakt-api-key': clientId,
+          'trakt-api-version': '2',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        redirect: 'manual',
+      });
+    } catch (error) {
+      throw new TraktError(call, 0, null, { cause: error });
+    }
+    if (!res.ok) {
+      const after = Number(res.headers.get('Retry-After'));
+      // Drain the body so the connection is released; its content is not needed.
+      await res.body?.cancel();
+      throw new TraktError(call, res.status, null, undefined, after > 0 ? after : null);
+    }
+    let body: unknown;
+    let text: string;
+    try {
+      text = await res.text();
+    } catch (error) {
+      throw new TraktError(call, 0, null, { cause: error });
+    }
+    try {
+      body = JSON.parse(text);
+    } catch {
+      throw new TraktError(call, res.status, 'bad_response');
+    }
+    return { body, res };
+  }
+}
+
+const obj = (v: unknown): Record<string, unknown> | null =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+const int = (v: unknown): number | null => (Number.isSafeInteger(v) ? (v as number) : null);
+
+/** An ISO instant as epoch ms; null if absent or unreadable. */
+function instant(v: unknown): number | null {
+  if (typeof v !== 'string' || v.length > 40) return null;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function pagination(res: Response): { pageCount: number; itemCount: number | null } {
+  const pages = Number(res.headers.get('X-Pagination-Page-Count'));
+  const items = res.headers.get('X-Pagination-Item-Count');
+  return {
+    pageCount: Number.isSafeInteger(pages) && pages > 0 ? pages : 1,
+    itemCount: items !== null && Number.isSafeInteger(Number(items)) ? Number(items) : null,
   };
 }
 

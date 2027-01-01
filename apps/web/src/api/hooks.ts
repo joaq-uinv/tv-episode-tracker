@@ -16,6 +16,7 @@ import type {
   PasskeySummary,
   SettingsPatch,
   TelegramLink,
+  TraktImport,
   TraktLink,
   SearchResult,
   ShowDetail,
@@ -37,6 +38,7 @@ export const keys = {
   settings: ['settings'] as const,
   telegram: ['telegram'] as const,
   trakt: ['trakt'] as const,
+  traktImport: ['trakt', 'import'] as const,
   system: ['system'] as const,
 };
 
@@ -248,6 +250,33 @@ export const useTraktLink = () =>
     queryKey: keys.trakt,
     queryFn: ({ signal }) => api<TraktLink>('/trakt/link', { signal }),
   });
+
+/** The import; checked every minute while it runs (the scheduler works every 5). */
+export const useTraktImport = (enabled: boolean) =>
+  useQuery({
+    queryKey: keys.traktImport,
+    queryFn: ({ signal }) => api<TraktImport>('/trakt/import', { signal }),
+    enabled,
+    refetchInterval: (q) => (q.state.data?.status === 'running' ? 60_000 : false),
+  });
+
+/** Confirm, cancel or start again (Reimportar) the import. */
+export function useTraktImportAction() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (action: 'confirm' | 'cancel' | 'reimport') =>
+      action === 'confirm'
+        ? api('/trakt/import/confirm', { body: {} })
+        : action === 'cancel'
+          ? api('/trakt/import', { method: 'DELETE' })
+          : api('/trakt/reimport', { body: {} }),
+    onSettled: (_d, _e, action) => {
+      void qc.invalidateQueries({ queryKey: keys.trakt });
+      // Confirming adds Tracked Shows and Watch States.
+      if (action === 'confirm') void qc.invalidateQueries();
+    },
+  });
+}
 
 export function useUnlinkTrakt() {
   const qc = useQueryClient();

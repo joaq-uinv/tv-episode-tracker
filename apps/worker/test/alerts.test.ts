@@ -30,6 +30,7 @@ import { detectPostponed } from '../src/services/scheduler/detectPostponed';
 import { runTick, type Step, type TickOptions } from '../src/services/scheduler/dispatcher';
 import { housekeeping } from '../src/services/scheduler/housekeeping';
 import { STEPS } from '../src/services/scheduler/steps';
+import { traktImport } from '../src/services/scheduler/traktImport';
 import { weeklyDigest } from '../src/services/scheduler/weeklyDigest';
 import { fakeTelegram } from './telegram';
 
@@ -159,6 +160,7 @@ describe('alert steps', () => {
       detectAired,
       detectPostponed,
       catalogRefresh,
+      traktImport,
       weeklyDigest,
       housekeeping,
     ]);

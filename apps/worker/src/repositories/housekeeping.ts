@@ -1,6 +1,7 @@
 /**
  * Purges of expired operational rows for the `housekeeping` step
- * (architecture §8). The one repository that touches user-owned tables
+ * (architecture §8), and the cancel of Trakt imports whose preview was left
+ * unanswered for 30 days. The one repository that touches user-owned tables
  * without a `UserId` (architecture §5): it only deletes rows past their
  * retention, across all Users, and returns counts, never rows.
  */
@@ -23,6 +24,9 @@ export const RETENTION = {
   telegramUpdates: 7 * DAY_MS,
   appliedOps: 30 * DAY_MS,
   traktOauthStates: DAY_MS,
+  /** Staged rows of an import left `ready` (or `failed`) this long; the import is then cancelled. */
+  traktImportShows: 30 * DAY_MS,
+  traktImports: 30 * DAY_MS,
 } as const;
 
 export type PurgeTable = keyof typeof RETENTION;
@@ -44,6 +48,14 @@ const STATEMENTS: Record<PurgeTable, string> = {
     'delete from applied_ops where rowid in (select rowid from applied_ops where applied_at <= ?1 limit ?2)',
   traktOauthStates:
     'delete from trakt_oauth_states where rowid in (select rowid from trakt_oauth_states where expires_at <= ?1 limit ?2)',
+  traktImportShows: `delete from trakt_import_shows where rowid in (select s.rowid from trakt_import_shows s
+    join trakt_imports i on i.user_id = s.user_id
+    where i.status in ('ready', 'failed') and i.ready_at <= ?1 limit ?2)`,
+  // After the statement above in the same batch: an import whose staged rows are all gone.
+  traktImports: `update trakt_imports set status = 'cancelled', cursor = null where rowid in (
+    select rowid from trakt_imports where status in ('ready', 'failed') and ready_at <= ?1
+      and not exists (select 1 from trakt_import_shows s where s.user_id = trakt_imports.user_id)
+    limit ?2)`,
 };
 
 const TABLES = Object.keys(STATEMENTS) as PurgeTable[];

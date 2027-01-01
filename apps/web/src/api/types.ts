@@ -105,6 +105,39 @@ export interface TraktLink {
   linkedAt: number | null;
 }
 
+/** The Trakt import (spec FR-61), from `GET /trakt/import`. */
+export interface TraktImport {
+  status: 'none' | 'running' | 'ready' | 'confirmed' | 'cancelled' | 'failed';
+  kind: 'import' | 'reimport' | null;
+  /** Still reading Trakt's list of watched Shows (the total is not known yet). */
+  listing: boolean;
+  showsTotal: number;
+  showsDone: number;
+  startedAt: number | null;
+  preview: TraktImportPreview | null;
+  /** Unresolved "Sin coincidencia" rows. */
+  issues: {
+    kind: 'show_not_matched' | 'episode_not_matched';
+    title: string;
+    year: number | null;
+    episodes: string[];
+  }[];
+}
+
+export interface TraktImportPreview {
+  matched: {
+    showId: number;
+    name: string;
+    posterUrl: string | null;
+    episodes: number;
+    newEpisodes: number;
+    tracked: boolean;
+  }[];
+  notMatched: { title: string; year: number | null }[];
+  episodesNotMatched: number;
+  toSend: number;
+}
+
 export interface TelegramLinkCode {
   code: string;
   expiresAt: number;
