@@ -87,7 +87,7 @@ Order: link first, then import (the most value: it brings the history in), then 
 - [ ] Before the import: the staging CPU measure of Phase 1e, since Trakt adds work to the ticks.
 - [ ] Matching (TVDB/IMDb → TVmaze via its lookup; season/number) + `sync_issues` report.
 - [ ] Import as the `traktImport` step, with progress and preview in Ajustes, then confirm or cancel; Re-import.
-- [ ] Outbox push with backoff, at most one `POST` per second per User, and pre-check before retrying `add`.
+- [ ] Outbox push with backoff, at most one `POST` per second per User, and a check on Trakt before every `add`, retries included (ADR 0007).
 - [ ] Pull via `last_activities` + paginated history; daily reconcile with removals (ADR 0004).
 - [ ] Integration tests with recorded Trakt fixtures, including duplicate-play prevention.
 - [ ] Trakt's last sync and pending outbox items in Ajustes → Estado del sistema (spec FR-72).
