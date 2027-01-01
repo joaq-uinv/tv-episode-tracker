@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import { traktClient } from '../providers/trakt';
 import { hit } from '../security/rateLimit';
+import { describeForLog, envSecrets } from '../security/redact';
 import { resolveSession } from '../security/sessions';
 import { tokenKeyUsable } from '../security/tokenCrypto';
 import { traktLinkService } from '../services/traktLink';
@@ -75,13 +76,19 @@ trakt.get('/oauth/callback', async (c) => {
     const value = c.req.query(name);
     return value && value.length <= 512 ? value : undefined;
   };
-  const result = await service(c).finish(
-    session.userId,
-    { state: param('state'), code: param('code'), error: param('error') },
-    redirectUri(c),
-    Date.now(),
-  );
-  return back(result);
+  try {
+    const result = await service(c).finish(
+      session.userId,
+      { state: param('state'), code: param('code'), error: param('error') },
+      redirectUri(c),
+      Date.now(),
+    );
+    return back(result);
+  } catch (error) {
+    // E.g. D1 failed: still back to Ajustes, not a raw JSON page (redacted log).
+    console.error(describeForLog(error, envSecrets(c.env)));
+    return back('error');
+  }
 });
 
 /**

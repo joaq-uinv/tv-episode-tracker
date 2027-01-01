@@ -31,8 +31,9 @@ export class TraktError extends Error {
     readonly call: string,
     readonly status: number,
     readonly oauthError: string | null = null,
+    options?: { cause: unknown },
   ) {
-    super(`Trakt ${call} failed: ${status}${oauthError ? ` ${oauthError}` : ''}`);
+    super(`Trakt ${call} failed: ${status}${oauthError ? ` ${oauthError}` : ''}`, options);
     this.name = 'TraktError';
   }
 }
@@ -75,8 +76,9 @@ export function traktClient(
         body: JSON.stringify(body),
         redirect: 'manual',
       });
-    } catch {
-      throw new TraktError(call, 0);
+    } catch (error) {
+      // The cause keeps a scheduler budget refusal recognizable (architecture §8).
+      throw new TraktError(call, 0, null, { cause: error });
     }
     return res;
   }
@@ -85,15 +87,11 @@ export function traktClient(
     const sentAt = now();
     const res = await post(call, '/oauth/token', body);
     if (!res.ok) {
-      let oauthError: string | null = null;
-      try {
-        const parsed = await res.json<{ error?: unknown }>();
-        if (typeof parsed.error === 'string' && /^[a-z_]{1,64}$/.test(parsed.error)) {
-          oauthError = parsed.error;
-        }
-      } catch {
-        // No JSON body: the status is enough.
-      }
+      const parsed = await jsonObject(res);
+      const oauthError =
+        typeof parsed.error === 'string' && /^[a-z_]{1,64}$/.test(parsed.error)
+          ? parsed.error
+          : null;
       throw new TraktError(call, res.status, oauthError);
     }
     const data = await jsonObject(res);
@@ -169,8 +167,8 @@ export function traktClient(
           },
           redirect: 'manual',
         });
-      } catch {
-        throw new TraktError('user', 0);
+      } catch (error) {
+        throw new TraktError('user', 0, null, { cause: error });
       }
       if (!res.ok) throw new TraktError('user', res.status);
       const data = (await jsonObject(res)) as {
@@ -187,10 +185,15 @@ export function traktClient(
   };
 }
 
-/** The response body as an object; {} when it is not JSON or not an object. */
+/**
+ * The response body as an object; {} when it is not JSON or not an object.
+ * A body read that fails for another reason (cut at a tick's deadline)
+ * is rethrown, so a budget refusal stays recognizable (architecture §8).
+ */
 async function jsonObject(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text();
   try {
-    const body: unknown = await res.json();
+    const body: unknown = JSON.parse(text);
     return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
   } catch {
     return {};

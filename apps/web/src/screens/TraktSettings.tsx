@@ -38,7 +38,7 @@ export function TraktSettings() {
   const result = search.get('trakt');
   useEffect(() => {
     if (result === null) return;
-    snack({ text: RESULTS[result] ?? RESULTS.error! });
+    snack({ text: Object.hasOwn(RESULTS, result) ? RESULTS[result]! : RESULTS.error! });
     void qc.invalidateQueries({ queryKey: keys.trakt });
     const next = new URLSearchParams(search);
     next.delete('trakt');
@@ -70,10 +70,6 @@ export function TraktSettings() {
     );
   }
   if (!link.data) return null;
-  if (!link.data.available) {
-    return <p className="muted small">Trakt todavía no está configurado en el servidor.</p>;
-  }
-
   const unlinkButton = (
     <>
       <button type="button" className="button danger" onClick={() => setConfirm(true)}>
@@ -112,6 +108,15 @@ export function TraktSettings() {
       )}
     </>
   );
+
+  if (!link.data.available) {
+    return (
+      <>
+        <p className="muted small">Trakt todavía no está configurado en el servidor.</p>
+        {link.data.linked && unlinkButton}
+      </>
+    );
+  }
 
   if (link.data.linked && link.data.status === 'needs_relink') {
     return (

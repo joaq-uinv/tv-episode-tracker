@@ -3,6 +3,7 @@ import type { TraktAccount } from '../repositories/trakt';
 import { TraktError, type TraktClient, type TraktTokens } from '../providers/trakt';
 import { randomToken, sha256Hex, toBase64Url } from '../security/crypto';
 import { decryptToken, encryptToken, TokenDecryptError } from '../security/tokenCrypto';
+import { budgetCut } from './scheduler/dispatcher';
 
 /**
  * Linking and unlinking Trakt (spec FR-60, ADR 0007): PKCE sign-in,
@@ -57,6 +58,34 @@ export function traktLinkService(deps: {
     } catch {
       return false;
     }
+  }
+
+  /** Stores a finished sign-in: a first link, or a reconnect of the same Trakt user. */
+  async function store(
+    userId: UserId,
+    tokens: TraktTokens,
+    traktUser: { uuid: string; slug: string },
+    redirectUri: string,
+    now: number,
+  ): Promise<CallbackResult> {
+    const sealed = await sealTokens(userId, tokens);
+    const existing = await repos.trakt.account(userId);
+    if (!existing) {
+      const inserted = await repos.trakt.insertAccount(
+        userId,
+        { traktUserUuid: traktUser.uuid, traktUserSlug: traktUser.slug, redirectUri, ...sealed },
+        now,
+      );
+      if (inserted) return 'linked';
+    }
+    const reconnected = await repos.trakt.reconnect(userId, traktUser.uuid, {
+      traktUserSlug: traktUser.slug,
+      redirectUri,
+      ...sealed,
+    });
+    if (reconnected) return 'reconnected';
+    await revokeQuietly(tokens.accessToken);
+    return 'other_account';
   }
 
   return {
@@ -129,24 +158,13 @@ export function traktLinkService(deps: {
         throw error;
       }
 
-      const sealed = await sealTokens(userId, tokens);
-      const existing = await repos.trakt.account(userId);
-      if (!existing) {
-        const inserted = await repos.trakt.insertAccount(
-          userId,
-          { traktUserUuid: traktUser.uuid, traktUserSlug: traktUser.slug, redirectUri, ...sealed },
-          now,
-        );
-        if (inserted) return 'linked';
+      try {
+        return await store(userId, tokens, traktUser, redirectUri, now);
+      } catch (error) {
+        // Not stored: revoke, so no connection is left at Trakt.
+        await revokeQuietly(tokens.accessToken);
+        throw error;
       }
-      const reconnected = await repos.trakt.reconnect(userId, traktUser.uuid, {
-        traktUserSlug: traktUser.slug,
-        redirectUri,
-        ...sealed,
-      });
-      if (reconnected) return 'reconnected';
-      await revokeQuietly(tokens.accessToken);
-      return 'other_account';
     },
 
     /**
@@ -190,6 +208,8 @@ export function traktLinkService(deps: {
       try {
         tokens = await client.refresh({ refreshToken, redirectUri: account.redirectUri });
       } catch (error) {
+        // A budget refusal or deadline cut is the step's to handle (it resumes later).
+        if (budgetCut(error)) throw error;
         if (error instanceof TraktError && error.oauthError === 'invalid_grant') {
           await repos.trakt.markNeedsRelink(userId, account.refreshTokenEnc);
           return 'needs_relink';
@@ -202,7 +222,10 @@ export function traktLinkService(deps: {
         account.refreshTokenEnc,
         await sealTokens(userId, tokens),
       );
-      return stored ? 'refreshed' : 'failed';
+      if (stored) return 'refreshed';
+      // Unlinked (or relinked) meanwhile: the fresh token is nobody's, so it goes.
+      await revokeQuietly(tokens.accessToken);
+      return 'failed';
     },
   };
 }

@@ -8,6 +8,7 @@ import { traktClient } from '../src/providers/trakt';
 import { toBase64Url } from '../src/security/crypto';
 import { createSession, SESSION_COOKIE } from '../src/security/sessions';
 import { decryptToken, encryptToken, TokenDecryptError } from '../src/security/tokenCrypto';
+import { BudgetExhaustedError } from '../src/services/scheduler/budget';
 import { REFRESH_WINDOW_MS, traktLinkService } from '../src/services/traktLink';
 import { signedInUser } from './fixtures';
 import { client, ORIGIN } from './http';
@@ -176,6 +177,32 @@ describe('Trakt link (spec FR-60, ADR 0007)', () => {
     expect(await accountOf(userId)).toBeUndefined();
   });
 
+  it('revokes the fresh token when storing the account fails', async () => {
+    const trakt = fakeTrakt();
+    const { userId } = await signedIn();
+    const failing = {
+      trakt: {
+        ...repos.trakt,
+        insertAccount: () => Promise.reject(new Error('D1 down')),
+      },
+    };
+    const service = traktLinkService({
+      repos: failing,
+      client: traktClient('test-trakt-client-id'),
+      key: KEY,
+    });
+    const authorize = new URL(await service.start(userId, CALLBACK, Date.now()));
+    await expect(
+      service.finish(
+        userId,
+        { state: authorize.searchParams.get('state')!, code: 'good-code' },
+        CALLBACK,
+        Date.now(),
+      ),
+    ).rejects.toThrow('D1 down');
+    expect([...trakt.revoked]).toEqual(['access-1']);
+  });
+
   it('refuses to start while linked, and without the app’s Origin', async () => {
     fakeTrakt();
     const { c } = await signedIn();
@@ -318,6 +345,38 @@ describe('Trakt token refresh (ADR 0007)', () => {
     expect(await service.refreshIfDue(userId, expiresAt)).toBe('failed');
     expect((await accountOf(userId))!.status).toBe('active');
     expect(await service.refreshIfDue(userId, expiresAt)).toBe('refreshed');
+  });
+
+  it('lets a budget refusal through to the step, leaving the account as it was', async () => {
+    const { userId, expiresAt } = await linked();
+    const refusing = traktLinkService({
+      repos,
+      client: traktClient('test-trakt-client-id', () =>
+        Promise.reject(new BudgetExhaustedError('fetches')),
+      ),
+      key: KEY,
+    });
+    await expect(refusing.refreshIfDue(userId, expiresAt)).rejects.toSatisfy(
+      (e: unknown) => e instanceof Error && e.cause instanceof BudgetExhaustedError,
+    );
+    expect((await accountOf(userId))!.status).toBe('active');
+  });
+
+  it('revokes a refreshed token whose account was unlinked meanwhile', async () => {
+    const { trakt, userId, expiresAt } = await linked();
+    const racing = traktLinkService({
+      repos,
+      client: traktClient('test-trakt-client-id', async (input, init) => {
+        const res = await fetch(input, init);
+        // The unlink lands while Trakt answers the refresh.
+        if (new URL(input instanceof Request ? input.url : input).pathname === '/oauth/token')
+          await repos.trakt.unlink(userId);
+        return res;
+      }),
+      key: KEY,
+    });
+    expect(await racing.refreshIfDue(userId, expiresAt)).toBe('failed');
+    expect(trakt.revoked.has('access-2')).toBe(true);
   });
 
   it('does not mark needs_relink for a refresh token already replaced', async () => {

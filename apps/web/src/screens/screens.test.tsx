@@ -377,6 +377,11 @@ describe('Ajustes → Trakt', () => {
     await vi.waitFor(() => expect(router.state.location.search).toBe(''));
   });
 
+  it('shows the generic message for an unknown result, even an inherited key', async () => {
+    renderApp('/ajustes?trakt=__proto__', server({ linked: false }));
+    expect(await screen.findByText('No se pudo vincular Trakt. Probá de nuevo.')).toBeTruthy();
+  });
+
   it('offers Reconectar when Trakt refused a refresh', async () => {
     renderApp('/ajustes', server({ linked: true, status: 'needs_relink' }));
     const section = await trakt();
