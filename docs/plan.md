@@ -65,7 +65,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Healthchecks.io ping + self-alert after 3 failures.
 - [x] System status in Ajustes (spec FR-72): jobs, failures, pending alerts; Trakt's last sync and outbox arrive with Phase 2.
 - [x] Check how workerd rejects a metered response body cut off at the tick's deadline: with a new `TimeoutError`, not the signal's reason, so `meteredFetch` now tells that cut apart by which signal fired (architecture §8; `test/meteredFetch.test.ts`).
-- [x] Measure CPU/subrequests per tick in staging (Workers Logs, on in staging); tune budgets. First measure: calls and queries far within budget; CPU 12–27 ms over the 10 ms limit, all ticks `ok`. Second measure (2027-01-01, after loading the API on the first request): ticks still 12–28 ms, 576 ticks with 0 errors, the cold first request 47 ms, so start-up is not billed to the invocation and the lazy import of the API is reverted (architecture §8). Tick CPU over 10 ms is recorded as an accepted risk on the free plan; Workers Paid if `exceededCpu` appears.
+- [x] Measure CPU/subrequests per tick in staging (Workers Logs, on in staging); tune budgets. First measure: calls and queries far within budget; CPU 12–27 ms over the 10 ms limit, all ticks `ok`. Second measure (2027-01-01, after loading the API on the first request): 24 h of ticks still at 12–28 ms with 0 errors, one cold first request 47 ms, so start-up is not billed to the invocation and the lazy import of the API is reverted (architecture §8). Tick CPU over 10 ms is recorded as an accepted risk on the free plan; Workers Paid if `exceededCpu` appears.
 - [x] An alert whose `sendMessage` Telegram answered 200 but whose body read was cut is sent again (next tick after a deadline cut, after the retry backoff after a network one). Decided (Owner, 2026-12-26): keep the resend. Recording it as sent with no message id would read as "told the User nothing" (no Postponement Notice, a re-alert if it moves), so it would need a new marker; the case is rare and a duplicate is harmless.
 
 ### 1f. Production
@@ -85,7 +85,7 @@ Order: link first, then import (the most value: it brings the history in), then 
 - [ ] With the first Trakt scheduler step: run the token refresh (`refreshIfDue`) as the first unit of each User's Trakt work in a tick (ADR 0007), so no token lapses.
 - [ ] Owner: before linking, the Trakt app and secrets (Owner setup checklist, item 3), a separate Trakt account for staging, invited to the Development app, and, since the Owner's account is free (one connected community app), whether any other app connected to it may be disconnected.
 - [x] Trakt OAuth with PKCE (`trakt_oauth_states`); link/unlink (revoke); AES-GCM token encryption; refresh at most 2 days before expiry, storing the new pair first; `needs_relink` and "Reconectar" in Ajustes. The refresh is built and tested as a unit (`services/traktLink.ts`, `refreshIfDue`) but nothing runs it yet: the first Trakt scheduler step runs it first for each User, after the per-User isolation item above. Until then an access token lapses 7 days after it is issued (used or not), which nothing in this slice needs; unlinking with a lapsed token may not reach Trakt, and Ajustes then says to remove the app in Trakt's Connected apps. A first link does not start an import yet: the import slice starts one for every account that has neither an import nor `sync_started_at`.
-- [ ] Before the import: the staging CPU measure of Phase 1e, since Trakt adds work to the ticks.
+- [x] Before the import: the staging CPU measure of Phase 1e, since Trakt adds work to the ticks. Taken on 2027-01-01 (Phase 1e); the import's own ticks are measured in staging too.
 - [ ] Matching (TVDB/IMDb → TVmaze via its lookup; season/number) + `sync_issues` report.
 - [ ] Import as the `traktImport` step, with progress and preview in Ajustes, then confirm or cancel; Re-import. A first link starts an import, and so does the slice's release for every account linked before it that has neither an import nor `sync_started_at`.
 - [ ] Outbox push with backoff, at most one `POST` per second per User, and a check on Trakt before every `add`, retries included (ADR 0007).
@@ -119,7 +119,7 @@ Order: link first, then import (the most value: it brings the history in), then 
 
 ## Open risks to watch
 
-- Free-tier CPU limit (10 ms per tick; not measurable from inside a Worker, so measured in staging; fallback: Workers Paid, $5/month).
+- Free-tier CPU limit (10 ms per tick; not measurable from inside a Worker, so measured in staging). Ticks measure 12–28 ms, consistently over; accepted by the Owner on 2027-01-01 (spec NFR-5) while no tick is stopped. Fallback: Workers Paid, $5/month, if `exceededCpu` appears in staging or ticks start failing (architecture §8).
 - Trakt API changes (ADR 0007 records the API as checked on 2026-12-31; watched endpoints are paginated since July 2026).
 - The Owner's free Trakt account allows one connected community app: linking this app may mean disconnecting another (ADR 0007).
 - TVmaze coverage for non-US/UK shows.
