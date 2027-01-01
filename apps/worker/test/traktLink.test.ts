@@ -214,6 +214,16 @@ describe('Trakt link (spec FR-60, ADR 0007)', () => {
     expect(await accountOf(userId)).toBeUndefined();
   });
 
+  it('goes back to Ajustes when the session lookup itself fails', async () => {
+    fakeTrakt();
+    const { c } = await signedIn();
+    const state = (await start(c)).searchParams.get('state')!;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // The session cookie is hashed first: make that fail, as a D1 error would.
+    vi.spyOn(crypto.subtle, 'digest').mockRejectedValue(new Error('boom'));
+    expect(await callback(c, { state, code: 'good-code' })).toBe('/ajustes?trakt=error');
+  });
+
   it('refuses to start while linked, and without the app’s Origin', async () => {
     fakeTrakt();
     const { c } = await signedIn();
