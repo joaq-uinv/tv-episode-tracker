@@ -328,3 +328,89 @@ describe('Ajustes → Telegram', () => {
     expect(calls.some((c) => c.method === 'DELETE' && c.path === '/telegram/link')).toBe(true);
   });
 });
+
+describe('Ajustes → Trakt', () => {
+  function server(state: { linked: boolean; status?: 'active' | 'needs_relink' }) {
+    return ({ method, path }: Call) => {
+      if (path === '/me') return ME;
+      if (path === '/auth/passkeys') return { status: 200, body: { passkeys: [] } };
+      if (path === '/trakt/link' && method === 'GET') {
+        return {
+          status: 200,
+          body: {
+            available: true,
+            linked: state.linked,
+            status: state.linked ? (state.status ?? 'active') : null,
+            username: state.linked ? 'owner' : null,
+            linkedAt: state.linked ? Date.now() : null,
+          },
+        };
+      }
+      if (path === '/trakt/oauth/start') {
+        return { status: 200, body: { url: 'https://auth.trakt.tv/oauth/authorize?x=1' } };
+      }
+      if (path === '/trakt/link' && method === 'DELETE') {
+        state.linked = false;
+        return { status: 200, body: { revoked: false } };
+      }
+      return undefined;
+    };
+  }
+  const trakt = () => screen.findByRole('region', { name: 'Trakt' });
+
+  it('starts Trakt’s sign-in when linking', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    const { calls } = renderApp('/ajustes', server({ linked: false }));
+    const user = userEvent.setup();
+    await user.click(await within(await trakt()).findByRole('button', { name: 'Vincular' }));
+    await vi.waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('https://auth.trakt.tv/oauth/authorize?x=1'),
+    );
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/trakt/oauth/start')).toBe(true);
+  });
+
+  it('says what the sign-in did and drops it from the URL', async () => {
+    const { router } = renderApp('/ajustes?trakt=linked', server({ linked: true }));
+    expect(await screen.findByText('Trakt vinculado.')).toBeTruthy();
+    expect(await within(await trakt()).findByText(/Conectado como @owner/)).toBeTruthy();
+    await vi.waitFor(() => expect(router.state.location.search).toBe(''));
+  });
+
+  it('shows the generic message for an unknown result, even an inherited key', async () => {
+    renderApp('/ajustes?trakt=__proto__', server({ linked: false }));
+    expect(await screen.findByText('No se pudo vincular Trakt. Probá de nuevo.')).toBeTruthy();
+  });
+
+  it('still offers Desvincular when Trakt is no longer configured', async () => {
+    const answer = server({ linked: true });
+    renderApp('/ajustes', (call) => {
+      const a = answer(call);
+      if (call.path === '/trakt/link' && call.method === 'GET' && a?.body) {
+        return { status: 200, body: { ...(a.body as object), available: false } };
+      }
+      return a;
+    });
+    const section = await trakt();
+    expect(await within(section).findByText(/no está configurado/)).toBeTruthy();
+    expect(within(section).getByRole('button', { name: 'Desvincular' })).toBeTruthy();
+  });
+
+  it('offers Reconectar when Trakt refused a refresh', async () => {
+    renderApp('/ajustes', server({ linked: true, status: 'needs_relink' }));
+    const section = await trakt();
+    expect(await within(section).findByText('⚠️ Hay que volver a conectar Trakt')).toBeTruthy();
+    expect(within(section).getByRole('button', { name: 'Reconectar' })).toBeTruthy();
+  });
+
+  it('unlinks after confirming, and says when Trakt was not told', async () => {
+    const { calls } = renderApp('/ajustes', server({ linked: true }));
+    const user = userEvent.setup();
+    await user.click(await within(await trakt()).findByRole('button', { name: 'Desvincular' }));
+    const sheet = await screen.findByRole('dialog', { name: '¿Desvincular Trakt?' });
+    await user.click(within(sheet).getByRole('button', { name: 'Desvincular' }));
+    expect(await screen.findByText(/No se pudo avisar a Trakt/)).toBeTruthy();
+    expect(await within(await trakt()).findByRole('button', { name: 'Vincular' })).toBeTruthy();
+    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/trakt/link')).toBe(true);
+  });
+});

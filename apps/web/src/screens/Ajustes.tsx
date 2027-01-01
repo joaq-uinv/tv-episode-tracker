@@ -11,11 +11,13 @@ import { dateLabel } from '../lib/format';
 import { NotificationSettings, TimeZoneField } from './SettingsForms';
 import { SystemStatus } from './SystemStatus';
 import { TelegramSettings } from './TelegramSettings';
+import { TraktSettings } from './TraktSettings';
 
 /**
  * Ajustes (design §3.5): account (name, time zone, recovery codes left,
  * passkeys), notifications (Quiet Hours, Weekly Digest), Telegram (link
- * / unlink) and sign out. Trakt and data groups arrive with their phases.
+ * / unlink), Trakt (link / reconnect / unlink) and sign out. The data
+ * group arrives with its phase.
  */
 export function Ajustes() {
   const me = useMe();
@@ -87,6 +89,13 @@ export function Ajustes() {
           Telegram
         </h2>
         <TelegramSettings />
+      </section>
+
+      <section className="group" aria-labelledby="trakt">
+        <h2 id="trakt" className="section-title">
+          Trakt
+        </h2>
+        <TraktSettings />
       </section>
 
       <section className="group" aria-labelledby="passkeys">

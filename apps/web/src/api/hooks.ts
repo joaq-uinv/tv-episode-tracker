@@ -16,6 +16,7 @@ import type {
   PasskeySummary,
   SettingsPatch,
   TelegramLink,
+  TraktLink,
   SearchResult,
   ShowDetail,
   SystemStatus,
@@ -35,6 +36,7 @@ export const keys = {
   mark: ['mark'] as const,
   settings: ['settings'] as const,
   telegram: ['telegram'] as const,
+  trakt: ['trakt'] as const,
   system: ['system'] as const,
 };
 
@@ -238,6 +240,20 @@ export function useUnlinkTelegram() {
   return useMutation({
     mutationFn: () => api('/telegram/link', { method: 'DELETE' }),
     onSettled: () => void qc.invalidateQueries({ queryKey: keys.telegram }),
+  });
+}
+
+export const useTraktLink = () =>
+  useQuery({
+    queryKey: keys.trakt,
+    queryFn: ({ signal }) => api<TraktLink>('/trakt/link', { signal }),
+  });
+
+export function useUnlinkTrakt() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<{ revoked: boolean }>('/trakt/link', { method: 'DELETE' }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.trakt }),
   });
 }
 

@@ -7,6 +7,8 @@ import {
   shows,
   telegramLinkCodes,
   telegramLinks,
+  traktAccounts,
+  traktOauthStates,
   users,
 } from '../src/db/schema';
 import { createRepositories, type Repositories, type UserId } from '../src/repositories';
@@ -30,12 +32,15 @@ export interface TwoUsers {
   episodeIds: [number, number];
   /** Ids of B's two passkeys. */
   bPasskeyIds: [string, string];
+  /** The hash of B's Trakt sign-in in progress; B's Trakt user uuid is `trakt-uuid-B`. */
+  bTraktStateHash: string;
 }
 
 /**
  * Seeds Users A and B, one Show with two Episodes, and B's private state:
  * B tracks the Show as Watching, has Episode 1 Watched, two passkeys and
- * one unused recovery code.
+ * one unused recovery code, a linked Trakt account (its state hash is
+ * `bTraktStateHash`) and a Trakt sign-in in progress.
  */
 export async function seedTwoUsers(): Promise<TwoUsers> {
   const db = createDb(env.DB);
@@ -96,7 +101,20 @@ export async function seedTwoUsers(): Promise<TwoUsers> {
   await db.insert(recoveryCodes).values({ userId: b, codeHash: `hash-${b}` });
   await db.insert(telegramLinks).values({ userId: b, chatId: 5_000_000_000 + nextTvmazeId() });
   await db.insert(telegramLinkCodes).values({ codeHash: `tg-${b}`, userId: b, expiresAt: 9e15 });
-  return { db, repos, a, b, showId, episodeIds, bPasskeyIds };
+  await db.insert(traktAccounts).values({
+    userId: b,
+    traktUserUuid: 'trakt-uuid-B',
+    traktUserSlug: 'b-slug',
+    redirectUri: 'https://example.com/api/trakt/oauth/callback',
+    accessTokenEnc: `access-${b}`,
+    refreshTokenEnc: `refresh-${b}`,
+    expiresAt: 1_000,
+  });
+  const bTraktStateHash = `trakt-state-${b}`;
+  await db
+    .insert(traktOauthStates)
+    .values({ stateHash: bTraktStateHash, userId: b, codeVerifierEnc: 'v', expiresAt: 9e15 });
+  return { db, repos, a, b, showId, episodeIds, bPasskeyIds, bTraktStateHash };
 }
 
 /** A fresh User with a session cookie, for HTTP tests. */

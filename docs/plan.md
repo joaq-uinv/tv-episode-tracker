@@ -82,11 +82,12 @@ Order: link first, then import (the most value: it brings the history in), then 
 
 - [x] Update the design to Trakt's current API: PKCE without a Client Secret, 7-day access tokens with single-use refresh tokens, rate limits, paginated watched endpoints, the import as a scheduler step, one Development app, the free account's one-app limit ([ADR 0007](adr/0007-trakt-api-as-of-2026-12.md)).
 - [ ] Before the scheduler steps below: specify how the Trakt steps act per User under the isolation rules (architecture §5.1).
+- [ ] With the first Trakt scheduler step: run the token refresh (`refreshIfDue`) as the first unit of each User's Trakt work in a tick (ADR 0007), so no token lapses.
 - [ ] Owner: before linking, the Trakt app and secrets (Owner setup checklist, item 3), a separate Trakt account for staging, invited to the Development app, and, since the Owner's account is free (one connected community app), whether any other app connected to it may be disconnected.
-- [ ] Trakt OAuth with PKCE (`trakt_oauth_states`); link/unlink (revoke); AES-GCM token encryption; refresh at most 2 days before expiry, storing the new pair first; `needs_relink` and "Reconectar" in Ajustes.
+- [x] Trakt OAuth with PKCE (`trakt_oauth_states`); link/unlink (revoke); AES-GCM token encryption; refresh at most 2 days before expiry, storing the new pair first; `needs_relink` and "Reconectar" in Ajustes. The refresh is built and tested as a unit (`services/traktLink.ts`, `refreshIfDue`) but nothing runs it yet: the first Trakt scheduler step runs it first for each User, after the per-User isolation item above. Until then an access token lapses 7 days after it is issued (used or not), which nothing in this slice needs; unlinking with a lapsed token may not reach Trakt, and Ajustes then says to remove the app in Trakt's Connected apps. A first link does not start an import yet: the import slice starts one for every account that has neither an import nor `sync_started_at`.
 - [ ] Before the import: the staging CPU measure of Phase 1e, since Trakt adds work to the ticks.
 - [ ] Matching (TVDB/IMDb → TVmaze via its lookup; season/number) + `sync_issues` report.
-- [ ] Import as the `traktImport` step, with progress and preview in Ajustes, then confirm or cancel; Re-import.
+- [ ] Import as the `traktImport` step, with progress and preview in Ajustes, then confirm or cancel; Re-import. A first link starts an import, and so does the slice's release for every account linked before it that has neither an import nor `sync_started_at`.
 - [ ] Outbox push with backoff, at most one `POST` per second per User, and a check on Trakt before every `add`, retries included (ADR 0007).
 - [ ] Pull via `last_activities` + paginated history; daily reconcile with removals (ADR 0004).
 - [ ] Integration tests with recorded Trakt fixtures, including duplicate-play prevention.
@@ -111,7 +112,7 @@ Order: link first, then import (the most value: it brings the history in), then 
 
 1. Create a Cloudflare account (free) and a GitHub repository.
 2. Create one Telegram bot per environment with @BotFather and keep each token (a bot has one webhook).
-3. Register one Trakt API application, kept as a Development app (it needs a verified GitHub account connected in Trakt's developer panel), with both callback URLs (`https://<staging host>/api/trakt/oauth/callback` and `https://<production host>/api/trakt/oauth/callback`) and the staging test account invited; PKCE needs no Client Secret. Store its Client ID as `TRAKT_CLIENT_ID` and a fresh random `TOKEN_ENCRYPTION_KEY` in each environment ([ADR 0007](adr/0007-trakt-api-as-of-2026-12.md)).
+3. Register one Trakt API application, kept as a Development app (it needs a verified GitHub account connected in Trakt's developer panel), with both callback URLs (`https://<staging host>/api/trakt/oauth/callback` and `https://<production host>/api/trakt/oauth/callback`) and the staging test account invited; PKCE needs no Client Secret. Store its Client ID as `TRAKT_CLIENT_ID` and a fresh random `TOKEN_ENCRYPTION_KEY` in each environment (README: Trakt; [ADR 0007](adr/0007-trakt-api-as-of-2026-12.md)).
 4. Create one Healthchecks.io check per environment (period 5 min, grace 15 min) and store each ping URL as that environment's `HEALTHCHECK_URL` secret (README: Healthchecks.io).
 5. Store all secrets with `wrangler secret put` (never in the repo), starting with `BOOTSTRAP_TOKEN` for the first passkey.
 6. Create the GitHub environment `production` (main only, the Owner as required reviewer, the Cloudflare secrets) and run "Deploy production" (README: Production).

@@ -9,6 +9,7 @@ import {
   sessions,
   telegramLinkCodes,
   telegramUpdates,
+  traktOauthStates,
   users,
   webauthnChallenges,
 } from '../src/db/schema';
@@ -56,6 +57,7 @@ describe('housekeeping step', () => {
       rateLimits: DAY,
       telegramUpdates: 7 * DAY,
       appliedOps: 30 * DAY,
+      traktOauthStates: DAY,
     });
   });
 
@@ -100,6 +102,15 @@ describe('housekeeping step', () => {
       { userId, opId: `old-${tag}`, appliedAt: cut('appliedOps') },
       { userId, opId: `new-${tag}`, appliedAt: cut('appliedOps') + 1 },
     ]);
+    await db.insert(traktOauthStates).values([
+      { stateHash: `old-${tag}`, userId, codeVerifierEnc: 'v', expiresAt: cut('traktOauthStates') },
+      {
+        stateHash: `new-${tag}`,
+        userId,
+        codeVerifierEnc: 'v',
+        expiresAt: cut('traktOauthStates') + 1,
+      },
+    ]);
 
     const r = await tick(now);
     expect(r).toMatchObject({ ran: ['housekeeping'], failed: [] });
@@ -126,6 +137,10 @@ describe('housekeeping step', () => {
         .select({ k: appliedOps.opId })
         .from(appliedOps)
         .where(inArray(appliedOps.opId, keys)),
+      oauthStates: await db
+        .select({ k: traktOauthStates.stateHash })
+        .from(traktOauthStates)
+        .where(inArray(traktOauthStates.stateHash, keys)),
       updates: await db
         .select({ k: telegramUpdates.updateId })
         .from(telegramUpdates)
@@ -138,6 +153,7 @@ describe('housekeeping step', () => {
       codes: kept,
       limits: kept,
       ops: kept,
+      oauthStates: kept,
       updates: [{ k: updateId + 1 }],
     });
   });
