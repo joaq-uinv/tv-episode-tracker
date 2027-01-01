@@ -65,7 +65,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 - [x] Healthchecks.io ping + self-alert after 3 failures.
 - [x] System status in Ajustes (spec FR-72): jobs, failures, pending alerts; Trakt's last sync and outbox arrive with Phase 2.
 - [x] Check how workerd rejects a metered response body cut off at the tick's deadline: with a new `TimeoutError`, not the signal's reason, so `meteredFetch` now tells that cut apart by which signal fired (architecture §8; `test/meteredFetch.test.ts`).
-- [x] Measure CPU/subrequests per tick in staging (Workers Logs, on in staging); tune budgets. First measure: calls and queries far within budget; CPU 12–27 ms over the 10 ms limit, all ticks `ok`. Second measure (2027-01-01, after loading the API on the first request): 24 h of ticks still at 12–28 ms with 0 errors, one cold first request 47 ms, so start-up is not billed to the invocation and the lazy import of the API is reverted (architecture §8). Tick CPU over 10 ms is recorded as an accepted risk on the free plan; Workers Paid if `exceededCpu` appears.
+- [x] Measure CPU/subrequests per tick in staging (Workers Logs, on in staging); tune budgets. First measure: calls and queries far within budget; CPU 12–27 ms over the 10 ms limit, all ticks `ok`. Second measure (2027-01-01, after loading the API on the first request): 24 h of ticks still at 12–28 ms with 0 errors, one cold first request 47 ms, so start-up is not billed to the invocation and the lazy import of the API is reverted (architecture §8). Tick CPU over 10 ms is recorded as an accepted risk on the free plan; Workers Paid, the Owner's decision, if `exceededCpu` appears.
 - [x] An alert whose `sendMessage` Telegram answered 200 but whose body read was cut is sent again (next tick after a deadline cut, after the retry backoff after a network one). Decided (Owner, 2026-12-26): keep the resend. Recording it as sent with no message id would read as "told the User nothing" (no Postponement Notice, a re-alert if it moves), so it would need a new marker; the case is rare and a duplicate is harmless.
 
 ### 1f. Production
@@ -119,7 +119,7 @@ Order: link first, then import (the most value: it brings the history in), then 
 
 ## Open risks to watch
 
-- Free-tier CPU limit (10 ms per tick; not measurable from inside a Worker, so measured in staging). Ticks measure 12–28 ms, consistently over; accepted by the Owner on 2027-01-01 (spec NFR-5) while no tick is stopped. Fallback: Workers Paid, $5/month, if `exceededCpu` appears in staging or ticks start failing (architecture §8).
+- Free-tier CPU limit (10 ms per tick; not measurable from inside a Worker, so measured in staging). Ticks measure 12–28 ms, consistently over; accepted by the Owner on 2027-01-01 (spec NFR-5) while no tick is stopped. Fallback: Workers Paid, $5/month, the Owner's decision, if `exceededCpu` appears in staging (architecture §8).
 - Trakt API changes (ADR 0007 records the API as checked on 2026-12-31; watched endpoints are paginated since July 2026).
 - The Owner's free Trakt account allows one connected community app: linking this app may mean disconnecting another (ADR 0007).
 - TVmaze coverage for non-US/UK shows.

@@ -9,7 +9,8 @@ import { CatalogUnavailableError } from '../providers/catalog';
 import { describeForLog, envSecrets } from '../security/redact';
 import { apiSecurityHeaders, sameOrigin } from '../security/webHardening';
 
-/** The HTTP API (architecture §6), served by the entry's fetch handler (src/index.ts). */
+// The HTTP API (architecture §6), served by the entry's fetch handler (src/index.ts).
+
 /** Public routes that authenticate without a browser Origin: the webhook has its own secret. */
 const ORIGIN_EXEMPT = ['/api/telegram/webhook'];
 
