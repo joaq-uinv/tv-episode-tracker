@@ -46,8 +46,8 @@ export function airDay(
 }
 
 const toUtcDay = (key: string) => Date.parse(`${key}T00:00:00Z`) / 86_400_000;
-// Built on first use: loading the es-AR locale data costs CPU, and a cold
-// scheduled tick that sends nothing must not pay it (architecture §8).
+// Built on first use: loading the es-AR locale data costs CPU, paid only by
+// an invocation that formats a day label.
 let weekday: Intl.DateTimeFormat | undefined;
 
 /** "Hoy", "Mañana", or "Jueves 18/12" for a day key. */
