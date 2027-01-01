@@ -237,7 +237,10 @@ export function traktClient(
         `/sync/watched/shows?page=${page}&limit=${limit}`,
         accessToken,
       );
-      const items = (Array.isArray(body) ? body : []).flatMap((raw): WatchedShow[] => {
+      // Anything but a list is not an empty history: read as one, it would
+      // let a confirm start sync with nothing imported.
+      if (!Array.isArray(body)) throw new TraktError('watched', res.status, 'bad_response');
+      const items = body.flatMap((raw): WatchedShow[] => {
         const show = obj(obj(raw)?.show);
         const ids = obj(show?.ids);
         const traktId = int(ids?.trakt);
@@ -281,7 +284,8 @@ export function traktClient(
         `/sync/history/shows/${traktShowId}?page=${page}&limit=${limit}`,
         accessToken,
       );
-      const items = (Array.isArray(body) ? body : []).flatMap((raw): Play[] => {
+      if (!Array.isArray(body)) throw new TraktError('history', res.status, 'bad_response');
+      const items = body.flatMap((raw): Play[] => {
         const ep = obj(obj(raw)?.episode);
         const season = int(ep?.season);
         const number = int(ep?.number);

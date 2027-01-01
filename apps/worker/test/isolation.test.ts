@@ -338,7 +338,7 @@ const cases: IsolationCase[] = [
         externalIds: { tvdb: null, imdb: null, tmdb: null },
         watched: [],
       };
-      await repos.traktImport.saveListPage(a, {
+      await repos.traktImport.saveListPage(a, 1, {
         first: { activityAt: 'x', itemCount: 1 },
         shows: [show],
         next: { p: 'shows' },
@@ -350,7 +350,7 @@ const cases: IsolationCase[] = [
     covers: 'traktImport.finishListing',
     name: 'does not touch B’s import',
     async run({ repos, a }) {
-      await repos.traktImport.finishListing(a);
+      await repos.traktImport.finishListing(a, 5_000);
       expect(await repos.traktImport.get(a)).toBeUndefined();
     },
   },
@@ -358,7 +358,7 @@ const cases: IsolationCase[] = [
     covers: 'traktImport.restartListing',
     name: 'deletes none of B’s staged Shows',
     async run({ repos, a }) {
-      await repos.traktImport.restartListing(a);
+      await repos.traktImport.restartListing(a, 5_000);
     },
   },
   {
@@ -372,8 +372,8 @@ const cases: IsolationCase[] = [
     covers: 'traktImport.saveMatch',
     name: 'changes neither B’s staged Show nor the Show’s Trakt id',
     async run({ db, repos, a, bTraktShowId, showId }) {
-      await repos.traktImport.saveMatch(a, bTraktShowId, showId);
-      await repos.traktImport.saveMatch(a, bTraktShowId, null);
+      await repos.traktImport.saveMatch(a, 5_000, bTraktShowId, showId);
+      await repos.traktImport.saveMatch(a, 5_000, bTraktShowId, null);
       const [row] = await db.select({ t: shows.traktId }).from(shows).where(eq(shows.id, showId));
       expect(row?.t).toBeNull();
     },
@@ -382,14 +382,14 @@ const cases: IsolationCase[] = [
     covers: 'traktImport.saveHistory',
     name: 'does not write B’s staged Episodes',
     async run({ repos, a, bTraktShowId }) {
-      await repos.traktImport.saveHistory(a, bTraktShowId, [{ s: 9, n: 9, w: 1 }], null);
+      await repos.traktImport.saveHistory(a, 5_000, bTraktShowId, [{ s: 9, n: 9, w: 1 }], null);
     },
   },
   {
     covers: 'traktImport.markReady',
     name: 'does not mark B’s import',
     async run({ repos, a }) {
-      await repos.traktImport.markReady(a, 1);
+      await repos.traktImport.markReady(a, 5_000, 1);
     },
   },
   {

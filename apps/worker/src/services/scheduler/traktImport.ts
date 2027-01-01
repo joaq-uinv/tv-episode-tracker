@@ -7,7 +7,6 @@ import { TraktError, traktClient, type TraktClient, type WatchedShow } from '../
 import { tvmazeProvider } from '../../providers/tvmaze';
 import type { UserId } from '../../repositories';
 import { catalogRepository } from '../../repositories/catalog';
-import type { TraktAccount } from '../../repositories/trakt';
 import type {
   ImportCursor,
   StagedEpisode,
@@ -19,7 +18,7 @@ import { TokenDecryptError, tokenKeyUsable } from '../../security/tokenCrypto';
 import { traktUsers, type TraktUser } from '../../security/traktUsers';
 import { REFRESH_WINDOW_MS, traktLinkService } from '../traktLink';
 import type { Cost } from './budget';
-import type { Step, StepContext } from './dispatcher';
+import { budgetCut, type Step, type StepContext } from './dispatcher';
 
 /** Watched Shows per page of the listing (small pages keep each parse cheap). */
 export const LIST_LIMIT = 25;
@@ -39,14 +38,15 @@ const HISTORY_PAGES_PER_TICK = 4;
  */
 export const TVMAZE_FETCHES_BEFORE_MATCH = 12;
 const USERS_PAGE = 50;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const USERS_COST: Cost = { queries: 1 };
 /** The account read and the new pair stored (or the account marked). */
 const REFRESH_COST: Cost = { fetches: 1, queries: 2 };
 /** The import row and the account with its token. */
 const LOAD_COST: Cost = { queries: 2 };
-/** Activity, a page and activity again at the end; the page saved, the listing closed. */
-const LIST_COST: Cost = { fetches: 3, queries: 2 };
+/** Activity and a page (or the closing activity check); the page saved (or the listing closed). */
+const LIST_COST: Cost = { fetches: 2, queries: 2 };
 /** Two lookups and a Show load; next Show, Show row, the load saved, the match saved, ready. */
 const MATCH_COST: Cost = { fetches: 4, queries: 5 };
 /** One history page; next Show, the page saved, ready. */
@@ -76,7 +76,10 @@ type Stop = 'budget' | 'later';
  *    then IMDb id) and load it, at most SHOWS_PER_TICK a tick, then read
  *    its Trakt history for first watched dates;
  * 3. mark it `ready`: the preview, confirmed or cancelled in Ajustes.
- * Writes nothing the User sees. The job cursor is the last User handled.
+ * Writes nothing the User sees. The caps are per tick, over every User. A
+ * User whose work fails is skipped for the tick (the others still run, and
+ * the run then fails, so the Owner is told after three in a row). The job
+ * cursor is the last User handled.
  */
 export const traktImport: Step = {
   name: 'traktImport',
@@ -98,14 +101,44 @@ export const traktImport: Step = {
       units++;
       ctx.progress(here());
     };
+    // Per tick, over every User (the Owner's CPU choice is per tick).
+    const caps: Caps = { listPages: 0, matches: 0, historyPages: 0 };
+    // A User whose work failed does not hold up the others (their refresh
+    // included): the first such error fails the run once every User had a turn.
+    let failure: Error | undefined;
+    let retryAfter = after;
 
     for (;;) {
       if (!ctx.budget.has(USERS_COST)) return { cursor: here() };
       const users = await traktUsers(ctx.db, after, USERS_PAGE);
-      if (users.length === 0) return { cursor: null };
+      if (users.length === 0) {
+        if (failure === undefined) return { cursor: null };
+        // Resume at the first User that failed: retried first next tick.
+        after = retryAfter;
+        progress();
+        throw failure;
+      }
       for (const user of users) {
-        const stop = await forUser(user);
-        if (stop === 'budget') return { cursor: here() };
+        let stop: Stop | undefined;
+        try {
+          stop = await forUser(user);
+        } catch (error) {
+          if (budgetCut(error)) throw error;
+          if (failure === undefined) {
+            failure = error instanceof Error ? error : new Error(String(error));
+            retryAfter = after;
+          }
+          console.warn(
+            JSON.stringify({
+              traktImport: 'user skipped this tick',
+              error: describeError(error, envSecrets(ctx.env)),
+            }),
+          );
+        }
+        if (stop === 'budget') {
+          if (failure !== undefined) after = retryAfter;
+          return { cursor: here() };
+        }
         after = user.userId;
         progress();
       }
@@ -144,9 +177,9 @@ export const traktImport: Step = {
         return undefined;
       }
       try {
-        return await importWork(ctx, {
+        return await importWork(ctx, caps, {
           userId,
-          account,
+          startedAt: imp.startedAt,
           token,
           client,
           catalog,
@@ -168,9 +201,17 @@ export const traktImport: Step = {
   },
 };
 
+/** What this tick has done so far, over every User. */
+interface Caps {
+  listPages: number;
+  matches: number;
+  historyPages: number;
+}
+
 interface ImportInput {
   userId: UserId;
-  account: TraktAccount;
+  /** Names the import: every write applies only while it is still the running one. */
+  startedAt: number;
   token: string;
   client: TraktClient;
   catalog: CatalogProvider;
@@ -180,19 +221,24 @@ interface ImportInput {
   progress: () => void;
 }
 
-/** Units of one User's running import, within this tick's caps and budget. */
-async function importWork(ctx: StepContext, input: ImportInput): Promise<Stop | undefined> {
-  const { userId, token, client, catalog, progress } = input;
+/**
+ * Units of one User's running import, within this tick's caps and budget.
+ * Each unit stores its result and the next cursor together, so a unit cut
+ * short is redone from where it started.
+ */
+async function importWork(
+  ctx: StepContext,
+  caps: Caps,
+  input: ImportInput,
+): Promise<Stop | undefined> {
+  const { userId, startedAt, token, client, catalog, progress } = input;
   const repo = ctx.repos.traktImport;
   let cursor: ImportCursor = input.cursor ?? { p: 'list', page: 1 };
   let pass = { activityAt: input.passActivitiesAt, itemCount: input.passItemCount };
-  let listPages = 0;
-  let matches = 0;
-  let historyPages = 0;
 
   for (;;) {
     if (cursor.p === 'list') {
-      if (listPages >= LIST_PAGES_PER_TICK) return 'later';
+      if (caps.listPages >= LIST_PAGES_PER_TICK) return 'later';
       if (!ctx.budget.has(LIST_COST)) return 'budget';
       const { page } = cursor;
       let first: { activityAt: string | null; itemCount: number | null } | null = null;
@@ -202,28 +248,38 @@ async function importWork(ctx: StepContext, input: ImportInput): Promise<Stop | 
         first.itemCount = res.itemCount;
         pass = first;
       }
-      const last = page >= res.pageCount;
-      await repo.saveListPage(userId, {
+      // After the last page, the check below runs before the Shows: until it
+      // passes, the cursor stays in the listing.
+      const next: ImportCursor =
+        page >= res.pageCount
+          ? { p: 'verify', itemCount: res.itemCount }
+          : { p: 'list', page: page + 1 };
+      await repo.saveListPage(userId, startedAt, {
         first,
         shows: res.items.map(staged),
-        next: last ? { p: 'shows' } : { p: 'list', page: page + 1 },
+        next,
       });
-      listPages++;
-      if (last) {
-        const activityAt = await client.episodeActivity(token);
-        const changed =
-          activityAt !== pass.activityAt ||
-          (res.itemCount !== null && pass.itemCount !== null && res.itemCount !== pass.itemCount);
-        if (changed) {
-          // Items may have moved between pages: list again from page 1.
-          await repo.restartListing(userId);
-          cursor = { p: 'list', page: 1 };
-        } else {
-          await repo.finishListing(userId);
-          cursor = { p: 'shows' };
-        }
+      caps.listPages++;
+      cursor = next;
+      progress();
+      continue;
+    }
+
+    if (cursor.p === 'verify') {
+      if (!ctx.budget.has(LIST_COST)) return 'budget';
+      const activityAt = await client.episodeActivity(token);
+      const changed =
+        activityAt !== pass.activityAt ||
+        (cursor.itemCount !== null &&
+          pass.itemCount !== null &&
+          cursor.itemCount !== pass.itemCount);
+      if (changed) {
+        // Items may have moved between pages: list again from page 1.
+        await repo.restartListing(userId, startedAt);
+        cursor = { p: 'list', page: 1 };
       } else {
-        cursor = { p: 'list', page: page + 1 };
+        await repo.finishListing(userId, startedAt);
+        cursor = { p: 'shows' };
       }
       progress();
       continue;
@@ -233,15 +289,15 @@ async function importWork(ctx: StepContext, input: ImportInput): Promise<Stop | 
     if (!ctx.budget.has(HISTORY_COST)) return 'budget';
     const show = await repo.nextShow(userId);
     if (!show) {
-      await repo.markReady(userId, ctx.now);
+      await repo.markReady(userId, startedAt, ctx.now);
       progress();
       return undefined;
     }
     if (show.match === 'pending') {
-      if (matches >= SHOWS_PER_TICK) return 'later';
+      if (caps.matches >= SHOWS_PER_TICK) return 'later';
       if (ctx.budget.used.fetches >= TVMAZE_FETCHES_BEFORE_MATCH) return 'later';
       if (!ctx.budget.has(MATCH_COST)) return 'budget';
-      matches++;
+      caps.matches++;
       let showId: number | null;
       try {
         showId = await match(ctx, catalog, show);
@@ -250,12 +306,12 @@ async function importWork(ctx: StepContext, input: ImportInput): Promise<Stop | 
         if (error instanceof CatalogRateLimitError) return 'later';
         throw error;
       }
-      await repo.saveMatch(userId, show.traktShowId, showId);
+      await repo.saveMatch(userId, startedAt, show.traktShowId, showId);
       progress();
       continue;
     }
     // Matched: its history, a page at a time, for first watched dates.
-    if (historyPages >= HISTORY_PAGES_PER_TICK) return 'later';
+    if (caps.historyPages >= HISTORY_PAGES_PER_TICK) return 'later';
     const page = show.historyPage ?? 1;
     let plays: Awaited<ReturnType<TraktClient['showHistory']>>;
     try {
@@ -265,9 +321,10 @@ async function importWork(ctx: StepContext, input: ImportInput): Promise<Stop | 
       if (!(error instanceof TraktError && error.status === 404)) throw error;
       plays = { items: [], pageCount: page, itemCount: null };
     }
-    historyPages++;
+    caps.historyPages++;
     await repo.saveHistory(
       userId,
+      startedAt,
       show.traktShowId,
       mergePlays(show.watched, plays.items),
       page >= plays.pageCount ? null : page + 1,
@@ -325,9 +382,12 @@ async function match(
     if (tvmazeId === undefined) return null;
     const shows = catalogRepository(ctx.db);
     const row = await shows.showForTvmaze(tvmazeId, show.title);
-    if (row.refreshedAt === null) {
+    // Loaded once but not refreshed for a day (a Show opened and never
+    // tracked is left out of catalogRefresh): load it again, so Episodes
+    // aired since then can match.
+    if (row.refreshedAt === null || row.refreshedAt <= ctx.now - DAY_MS) {
       const fetched = await catalog.show(tvmazeId);
-      if (!fetched) return null;
+      if (!fetched) return row.refreshedAt === null ? null : row.id;
       await shows.saveShow(row.id, fetched.show, fetched.episodes, ctx.now);
     }
     return row.id;

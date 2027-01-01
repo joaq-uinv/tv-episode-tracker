@@ -1,14 +1,19 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
-import { shows, syncIssues, traktImports, traktImportShows } from '../db/schema';
+import { syncIssues, traktImports, traktImportShows } from '../db/schema';
 import type { UserId } from './userId';
 
 export type TraktImport = typeof traktImports.$inferSelect;
 export type StagedShow = typeof traktImportShows.$inferSelect;
 export type StagedEpisode = StagedShow['watched'][number];
 
-/** The step's place in an import, stored as JSON in `trakt_imports.cursor`. */
-export type ImportCursor = { p: 'list'; page: number } | { p: 'shows' };
+/**
+ * The step's place in an import, stored as JSON in `trakt_imports.cursor`:
+ * a page of the listing, the check after its last page (with that page's
+ * item count), then the staged Shows.
+ */
+export type ImportCursor =
+  { p: 'list'; page: number } | { p: 'verify'; itemCount: number | null } | { p: 'shows' };
 
 export interface StagedInput {
   traktShowId: number;
@@ -89,6 +94,11 @@ const UNMATCHED_EPISODES = `
         and e.number = (j.value ->> 'n') and e.is_special = 0))
   group by s.trakt_show_id`;
 
+/** SQL: the User's (?1) import that started at `startedAt` is still `running`. */
+const running = (startedAt: number) =>
+  `exists (select 1 from trakt_imports where user_id = ?1 and status = 'running'
+    and started_at = ${Math.trunc(startedAt)})`;
+
 /** The User's import is `ready`: every statement of a confirm checks it. */
 const READY = `exists (select 1 from trakt_imports where user_id = ?1 and status = 'ready')`;
 
@@ -155,74 +165,102 @@ export function traktImportRepository(db: Db) {
     },
 
     /**
-     * Stores one page of Trakt's watched Shows and the next cursor. The
-     * first page also clears what an earlier listing staged and records the
-     * read guard (episode activity and item count).
+     * Stores one page of Trakt's watched Shows and the next cursor, as one
+     * query-per-statement batch with the Shows sent as one JSON parameter
+     * (D1 binds at most 100 parameters per query). The first page also
+     * clears what an earlier listing staged and records the read guard
+     * (episode activity and item count). Like every write of the step, it
+     * applies only while the import that `startedAt` names is `running`: a
+     * cancel, a new import or an unlink meanwhile makes it a no-op.
      */
     async saveListPage(
       userId: UserId,
+      startedAt: number,
       input: {
         first: { activityAt: string | null; itemCount: number | null } | null;
         shows: StagedInput[];
         next: ImportCursor;
       },
     ): Promise<void> {
-      const running = and(eq(traktImports.userId, userId), eq(traktImports.status, 'running'));
+      const guard = running(startedAt);
       const statements = [];
       if (input.first) {
-        statements.push(db.delete(traktImportShows).where(eq(traktImportShows.userId, userId)));
+        statements.push(
+          d1.prepare(`delete from trakt_import_shows where user_id = ?1 and ${guard}`).bind(userId),
+        );
       }
       if (input.shows.length > 0) {
         statements.push(
-          db
-            .insert(traktImportShows)
-            .values(input.shows.map((s) => ({ userId, ...s, match: 'pending' as const })))
-            // A Show seen again (it moved between pages) keeps one row.
-            .onConflictDoUpdate({
-              target: [traktImportShows.userId, traktImportShows.traktShowId],
-              set: {
-                title: sql`excluded.title`,
-                year: sql`excluded.year`,
-                externalIds: sql`excluded.external_ids`,
-                watched: sql`excluded.watched`,
-              },
-            }),
+          d1
+            .prepare(
+              `insert into trakt_import_shows
+                 (user_id, trakt_show_id, title, year, external_ids, watched, match)
+               select ?1, j.value ->> 'id', j.value ->> 'title', j.value ->> 'year',
+                 json(j.value -> 'ids'), json(j.value -> 'watched'), 'pending'
+               from json_each(?2) j where ${guard}
+               on conflict (user_id, trakt_show_id) do update set
+                 title = excluded.title, year = excluded.year,
+                 external_ids = excluded.external_ids, watched = excluded.watched`,
+            )
+            .bind(
+              userId,
+              JSON.stringify(
+                input.shows.map((s) => ({
+                  id: s.traktShowId,
+                  title: s.title,
+                  year: s.year,
+                  ids: s.externalIds,
+                  watched: s.watched,
+                })),
+              ),
+            ),
         );
       }
       statements.push(
-        db
-          .update(traktImports)
-          .set({
-            cursor: JSON.stringify(input.next),
-            ...(input.first
-              ? { passActivitiesAt: input.first.activityAt, passItemCount: input.first.itemCount }
-              : {}),
-          })
-          .where(running),
+        d1
+          .prepare(
+            `update trakt_imports set cursor = ?2,
+               pass_activities_at = case when ?3 then ?4 else pass_activities_at end,
+               pass_item_count = case when ?3 then ?5 else pass_item_count end
+             where user_id = ?1 and status = 'running' and started_at = ?6`,
+          )
+          .bind(
+            userId,
+            JSON.stringify(input.next),
+            input.first ? 1 : 0,
+            input.first?.activityAt ?? null,
+            input.first?.itemCount ?? null,
+            startedAt,
+          ),
       );
-      await db.batch(statements as [(typeof statements)[number], ...typeof statements]);
+      await d1.batch(statements);
     },
 
-    /** The listing is complete: on to the Shows, counting them. */
-    async finishListing(userId: UserId): Promise<void> {
-      await db
-        .update(traktImports)
-        .set({
-          cursor: JSON.stringify({ p: 'shows' } satisfies ImportCursor),
-          showsTotal: sql`(select count(*) from trakt_import_shows where user_id = ${userId})`,
-          showsDone: 0,
-        })
-        .where(and(eq(traktImports.userId, userId), eq(traktImports.status, 'running')));
+    /** The listing is complete and checked: on to the Shows, counting them. */
+    async finishListing(userId: UserId, startedAt: number): Promise<void> {
+      await d1
+        .prepare(
+          `update trakt_imports set cursor = ?2, shows_done = 0,
+             shows_total = (select count(*) from trakt_import_shows where user_id = ?1)
+           where user_id = ?1 and status = 'running' and started_at = ?3`,
+        )
+        .bind(userId, JSON.stringify({ p: 'shows' } satisfies ImportCursor), startedAt)
+        .run();
     },
 
     /** Trakt changed during the listing: read it again from page 1. */
-    async restartListing(userId: UserId): Promise<void> {
-      await db.batch([
-        db.delete(traktImportShows).where(eq(traktImportShows.userId, userId)),
-        db
-          .update(traktImports)
-          .set({ cursor: null, passActivitiesAt: null, passItemCount: null })
-          .where(and(eq(traktImports.userId, userId), eq(traktImports.status, 'running'))),
+    async restartListing(userId: UserId, startedAt: number): Promise<void> {
+      await d1.batch([
+        d1
+          .prepare(`delete from trakt_import_shows where user_id = ?1 and ${running(startedAt)}`)
+          .bind(userId),
+        d1
+          .prepare(
+            `update trakt_imports set cursor = null, pass_activities_at = null,
+               pass_item_count = null
+             where user_id = ?1 and status = 'running' and started_at = ?2`,
+          )
+          .bind(userId, startedAt),
       ]);
     },
 
@@ -242,69 +280,71 @@ export function traktImportRepository(db: Db) {
      * stored on it) or null for no match. A matched Show then has its
      * history read from page 1.
      */
-    async saveMatch(userId: UserId, traktShowId: number, showId: number | null): Promise<void> {
-      const staged = and(
-        eq(traktImportShows.userId, userId),
-        eq(traktImportShows.traktShowId, traktShowId),
-      );
-      const update = db
-        .update(traktImportShows)
-        .set(
-          showId === null
-            ? { match: 'not_matched' as const, showId: null, historyPage: null }
-            : { match: 'matched' as const, showId, historyPage: 1 },
+    async saveMatch(
+      userId: UserId,
+      startedAt: number,
+      traktShowId: number,
+      showId: number | null,
+    ): Promise<void> {
+      const guard = running(startedAt);
+      const update = d1
+        .prepare(
+          `update trakt_import_shows set match = ?3, show_id = ?4, history_page = ?5
+           where user_id = ?1 and trakt_show_id = ?2 and ${guard}`,
         )
-        .where(staged);
-      if (showId === null) {
-        await db.batch([update, countDone(userId)]);
-      } else {
-        await db.batch([
-          // Shared Catalog data: the Show's Trakt id, for pull and reconcile later.
-          db
-            .update(shows)
-            .set({ traktId: traktShowId })
-            .where(
-              and(
-                eq(shows.id, showId),
-                sql`exists (select 1 from trakt_import_shows where user_id = ${userId}
-                  and trakt_show_id = ${traktShowId})`,
-              ),
-            ),
-          update,
-          countDone(userId),
-        ]);
+        .bind(
+          userId,
+          traktShowId,
+          showId === null ? 'not_matched' : 'matched',
+          showId,
+          showId === null ? null : 1,
+        );
+      const statements = [update, countDone(userId, startedAt)];
+      if (showId !== null) {
+        // Shared Catalog data: the Show's Trakt id, for pull and reconcile later;
+        // only for a Show staged in this User's own running import.
+        statements.unshift(
+          d1
+            .prepare(
+              `update shows set trakt_id = ?2 where id = ?3 and ${guard}
+                 and exists (select 1 from trakt_import_shows
+                   where user_id = ?1 and trakt_show_id = ?2)`,
+            )
+            .bind(userId, traktShowId, showId),
+        );
       }
+      await d1.batch(statements);
     },
 
     /** Stores a Show's watched Episodes after a history page, and the next page (null: done). */
     async saveHistory(
       userId: UserId,
+      startedAt: number,
       traktShowId: number,
       watched: StagedEpisode[],
       nextPage: number | null,
     ): Promise<void> {
-      await db.batch([
-        db
-          .update(traktImportShows)
-          .set({ watched, historyPage: nextPage })
-          .where(
-            and(eq(traktImportShows.userId, userId), eq(traktImportShows.traktShowId, traktShowId)),
-          ),
-        countDone(userId),
+      await d1.batch([
+        d1
+          .prepare(
+            `update trakt_import_shows set watched = json(?3), history_page = ?4
+             where user_id = ?1 and trakt_show_id = ?2 and ${running(startedAt)}`,
+          )
+          .bind(userId, traktShowId, JSON.stringify(watched), nextPage),
+        countDone(userId, startedAt),
       ]);
     },
 
-    /** Every Show handled: the preview is ready. */
-    async markReady(userId: UserId, now: number): Promise<void> {
-      await db
-        .update(traktImports)
-        .set({
-          status: 'ready',
-          readyAt: now,
-          cursor: null,
-          showsDone: sql`${traktImports.showsTotal}`,
-        })
-        .where(and(eq(traktImports.userId, userId), eq(traktImports.status, 'running')));
+    /** Every Show handled: the preview is ready. Only from the Shows phase. */
+    async markReady(userId: UserId, startedAt: number, now: number): Promise<void> {
+      await d1
+        .prepare(
+          `update trakt_imports set status = 'ready', ready_at = ?2, cursor = null,
+             shows_done = shows_total
+           where user_id = ?1 and status = 'running' and started_at = ?3 and cursor = ?4`,
+        )
+        .bind(userId, now, startedAt, JSON.stringify({ p: 'shows' } satisfies ImportCursor))
+        .run();
     },
 
     /** The preview of a `ready` import (spec FR-61); nothing is changed by it. */
@@ -504,14 +544,14 @@ export function traktImportRepository(db: Db) {
   };
 
   /** Recounts the handled Shows, for the progress shown in Ajustes. */
-  function countDone(userId: UserId) {
-    return db
-      .update(traktImports)
-      .set({
-        showsDone: sql`(select count(*) from trakt_import_shows
-          where user_id = ${userId} and match <> 'pending' and history_page is null)`,
-      })
-      .where(and(eq(traktImports.userId, userId), eq(traktImports.status, 'running')));
+  function countDone(userId: UserId, startedAt: number) {
+    return d1
+      .prepare(
+        `update trakt_imports set shows_done = (select count(*) from trakt_import_shows
+           where user_id = ?1 and match <> 'pending' and history_page is null)
+         where user_id = ?1 and status = 'running' and started_at = ?2`,
+      )
+      .bind(userId, startedAt);
   }
 }
 

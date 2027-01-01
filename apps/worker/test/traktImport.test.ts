@@ -65,6 +65,9 @@ function fakeApis() {
     /** Per path: the next status to answer, used once. */
     fail: new Map<string, number>(),
     refreshTokens: new Set<string>(),
+    /** 1-based number of the `/sync/last_activities` call to answer 503 (0: none). */
+    failActivityCall: 0,
+    activityCalls: 0,
   };
   const page = (list: unknown[], pageNo: number, limit: number) => {
     const pages = Math.max(1, Math.ceil(list.length / limit));
@@ -99,12 +102,15 @@ function fakeApis() {
     }
     if (url.hostname === 'api.trakt.tv') {
       const headers = new Headers(init?.headers);
-      if (!headers.get('Authorization')?.startsWith('Bearer access-')) {
-        return Response.json({}, { status: 401 });
-      }
+      const auth = headers.get('Authorization') ?? '';
+      if (auth === 'Bearer access-broken') return Response.json({}, { status: 500 });
+      if (!auth.startsWith('Bearer access-')) return Response.json({}, { status: 401 });
       const pageNo = Number(url.searchParams.get('page') ?? 1);
       const limit = Number(url.searchParams.get('limit') ?? 10);
       if (url.pathname === '/sync/last_activities') {
+        if (++state.activityCalls === state.failActivityCall) {
+          return Response.json({}, { status: 503 });
+        }
         const at = state.activity.length > 1 ? state.activity.shift()! : state.activity[0]!;
         return Response.json({ all: at, episodes: { watched_at: at } });
       }
@@ -177,19 +183,25 @@ function tick(now = T0) {
 
 async function linkedUser(
   opts: {
+    id?: string;
+    accessToken?: string;
     expiresAt?: number;
     syncStartedAt?: number | null;
     status?: 'active' | 'needs_relink';
   } = {},
 ): Promise<UserId> {
-  const userId = mintUserId(`user-${crypto.randomUUID()}`);
+  const userId = mintUserId(opts.id ?? `user-${crypto.randomUUID()}`);
   await db.insert(users).values({ id: userId, displayName: 'U' });
   await db.insert(traktAccounts).values({
     userId,
     traktUserUuid: `uuid-${userId}`,
     traktUserSlug: 'owner',
     redirectUri: 'https://example.com/api/trakt/oauth/callback',
-    accessTokenEnc: await encryptToken(KEY, 'access-1', `${userId}:trakt:access`),
+    accessTokenEnc: await encryptToken(
+      KEY,
+      opts.accessToken ?? 'access-1',
+      `${userId}:trakt:access`,
+    ),
     refreshTokenEnc: await encryptToken(KEY, 'refresh-1', `${userId}:trakt:refresh`),
     expiresAt: opts.expiresAt ?? T0 + 6 * DAY,
     syncStartedAt: opts.syncStartedAt ?? null,
@@ -216,7 +228,7 @@ async function seedCatalog(fake: ReturnType<typeof fakeApis>) {
   ]);
   const oneId = ids.get(base + 1)!;
   const loaded = await tvmazeProvider().show(base + 1);
-  await catalog.saveShow(oneId, loaded!.show, loaded!.episodes, T0 - DAY);
+  await catalog.saveShow(oneId, loaded!.show, loaded!.episodes, T0 - 3_600_000);
   fake.calls.length = 0;
   const trakt = { one: base + 1001, two: base + 1002, none: base + 1003 };
   fake.lookups.set(`thetvdb:${400000 + base + 1}`, base + 1);
@@ -415,6 +427,102 @@ describe('traktImport step', () => {
     });
   });
 
+  it('lists a long history: more Shows than one query can bind, over two pages', async () => {
+    const fake = fakeApis();
+    const userId = await linkedUser();
+    fake.watched = Array.from({ length: 30 }, (_, i) => ({
+      ids: { trakt: 90_000 + i, tvdb: 990_000 + i, imdb: `tt${990_000 + i}`, tmdb: i },
+      title: `Serie ${i}`,
+      seasons: [{ number: 1, episodes: [{ number: 1, last_watched_at: iso(D(1)) }] }],
+    }));
+    expect((await tick()).failed).toEqual([]);
+    expect(await importOf(userId)).toMatchObject({ status: 'running', showsTotal: 30 });
+  });
+
+  it('does not leave the listing until the closing check has passed', async () => {
+    const fake = fakeApis();
+    const userId = await linkedUser();
+    await seedCatalog(fake);
+    fake.failActivityCall = 2; // the check after the last page
+    const first = await tick();
+    expect(first.failed).toEqual(['traktImport']);
+    expect(await importOf(userId)).toMatchObject({ status: 'running', showsTotal: 0 });
+    expect(JSON.parse((await importOf(userId))!.cursor!)).toMatchObject({ p: 'verify' });
+    // The next tick redoes only the check, then goes on to the Shows.
+    await tick(T0 + 5 * 60_000);
+    expect(await importOf(userId)).toMatchObject({ showsTotal: 3 });
+    expect(fake.calls.filter((c) => c.includes('/sync/watched/shows'))).toHaveLength(1);
+  });
+
+  it('matches at most 2 Shows a tick over every User', async () => {
+    const fake = fakeApis();
+    const first = await linkedUser();
+    const second = await linkedUser();
+    await seedCatalog(fake);
+    await tick();
+    const matched = await db
+      .select({ u: traktImportShows.userId })
+      .from(traktImportShows)
+      .where(eq(traktImportShows.match, 'matched'));
+    expect(matched).toHaveLength(2);
+    expect([first, second]).toEqual(expect.arrayContaining(matched.map((m) => m.u)));
+  });
+
+  it('skips a User whose import fails, still working for the others, and fails the run', async () => {
+    const fake = fakeApis();
+    const broken = await linkedUser({
+      id: `user-0-${crypto.randomUUID()}`,
+      accessToken: 'access-broken',
+    });
+    const fine = await linkedUser({ id: `user-1-${crypto.randomUUID()}` });
+    await seedCatalog(fake);
+    const result = await tick();
+    expect(result.failed).toEqual(['traktImport']);
+    expect(await importOf(broken)).toMatchObject({ status: 'running', showsTotal: 0 });
+    expect(await importOf(fine)).toMatchObject({ status: 'running', showsTotal: 3 });
+  });
+
+  it('writes nothing for an import that was cancelled, replaced or unlinked meanwhile', async () => {
+    const userId = await linkedUser();
+    await repos.traktImport.start(userId, 'import', 100);
+    const show = {
+      traktShowId: 1,
+      title: 'x',
+      year: null,
+      externalIds: { tvdb: null, imdb: null, tmdb: null },
+      watched: [],
+    };
+    await repos.traktImport.saveListPage(userId, 100, {
+      first: null,
+      shows: [show],
+      next: { p: 'shows' },
+    });
+    await repos.traktImport.cancel(userId);
+    await repos.traktImport.start(userId, 'import', 200, true);
+    // A unit of the old import finishing late: ignored.
+    await repos.traktImport.saveListPage(userId, 100, {
+      first: null,
+      shows: [show],
+      next: { p: 'shows' },
+    });
+    await repos.traktImport.markReady(userId, 100, 300);
+    expect(await importOf(userId)).toMatchObject({ status: 'running', startedAt: 200 });
+    expect(await repos.traktImport.nextShow(userId)).toBeUndefined();
+    // Nor before the listing is done.
+    await repos.traktImport.markReady(userId, 200, 300);
+    expect(await importOf(userId)).toMatchObject({ status: 'running' });
+    // After an unlink, a late page stages nothing.
+    await repos.trakt.unlink(userId);
+    await repos.traktImport.saveListPage(userId, 200, {
+      first: null,
+      shows: [show],
+      next: { p: 'shows' },
+    });
+    expect(
+      await db.select().from(traktImportShows).where(eq(traktImportShows.userId, userId)),
+    ).toEqual([]);
+  });
+
   it('refreshes a token about to lapse even with no import to run', async () => {
     const fake = fakeApis();
     fake.refreshTokens.add('refresh-1');
@@ -536,7 +644,7 @@ describe('Trakt import routes', () => {
   it('unlinking deletes the import, its staged Shows, the outbox and the sync issues', async () => {
     const userId = await linkedUser();
     await repos.traktImport.start(userId, 'import', 1);
-    await repos.traktImport.saveListPage(userId, {
+    await repos.traktImport.saveListPage(userId, 1, {
       first: null,
       shows: [
         {

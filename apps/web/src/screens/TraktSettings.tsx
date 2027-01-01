@@ -125,8 +125,8 @@ export function TraktSettings() {
       <>
         <p>⚠️ Hay que volver a conectar Trakt</p>
         <p className="muted small">
-          Trakt no aceptó renovar el acceso de @{link.data.username}. Lo que marques mientras tanto
-          se envía cuando reconectes.
+          Trakt ya no acepta el acceso de @{link.data.username}. Lo que marques mientras tanto se
+          envía cuando reconectes.
         </p>
         <div className="row gap">
           <button

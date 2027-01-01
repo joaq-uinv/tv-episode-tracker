@@ -106,8 +106,8 @@ export function TraktImport({ canStart }: { canStart: boolean }) {
             Esto está en Trakt pero no se encontró en el catálogo (TVmaze), así que no se importó.
           </p>
           <ul className="plain-list">
-            {data.issues.map((i) => (
-              <li key={`${i.kind}:${i.title}:${i.year}`}>
+            {data.issues.map((i, index) => (
+              <li key={index}>
                 {withYear(i.title, i.year)}
                 {i.kind === 'episode_not_matched' && (
                   <span className="muted small">
@@ -184,7 +184,7 @@ function Preview({ data }: { data: Import }) {
             {m.name}{' '}
             <span className="muted small">
               · {plural(m.episodes, 'visto', 'vistos')}
-              {m.newEpisodes < m.episodes ? `, ${m.newEpisodes} nuevos` : ''}
+              {m.newEpisodes < m.episodes ? `, ${plural(m.newEpisodes, 'nuevo', 'nuevos')}` : ''}
               {m.tracked ? ' · ya la seguís' : ''}
             </span>
           </li>
@@ -194,8 +194,8 @@ function Preview({ data }: { data: Import }) {
         <>
           <h3 className="section-title">Sin coincidencia ({p.notMatched.length})</h3>
           <ul className="plain-list">
-            {p.notMatched.map((n) => (
-              <li key={`${n.title}:${n.year}`}>{withYear(n.title, n.year)}</li>
+            {p.notMatched.map((n, index) => (
+              <li key={index}>{withYear(n.title, n.year)}</li>
             ))}
           </ul>
         </>
