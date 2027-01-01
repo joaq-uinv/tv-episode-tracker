@@ -4,6 +4,7 @@ import { me } from './me';
 import { system } from './system';
 import { telegram } from './telegram';
 import { tracking } from './tracking';
+import { trakt } from './trakt';
 import { CatalogUnavailableError } from '../providers/catalog';
 import { describeForLog, envSecrets } from '../security/redact';
 import { apiSecurityHeaders, sameOrigin } from '../security/webHardening';
@@ -28,6 +29,7 @@ app.route('/auth', auth);
 app.route('/me', me);
 app.route('/system', system);
 app.route('/telegram', telegram);
+app.route('/trakt', trakt);
 app.route('/', tracking);
 
 app.notFound((c) => c.json({ error: 'not_found' }, 404));

@@ -22,6 +22,7 @@ export const RETENTION = {
   rateLimits: DAY_MS,
   telegramUpdates: 7 * DAY_MS,
   appliedOps: 30 * DAY_MS,
+  traktOauthStates: DAY_MS,
 } as const;
 
 export type PurgeTable = keyof typeof RETENTION;
@@ -41,6 +42,8 @@ const STATEMENTS: Record<PurgeTable, string> = {
     'delete from telegram_updates where rowid in (select rowid from telegram_updates where processed_at <= ?1 limit ?2)',
   appliedOps:
     'delete from applied_ops where rowid in (select rowid from applied_ops where applied_at <= ?1 limit ?2)',
+  traktOauthStates:
+    'delete from trakt_oauth_states where rowid in (select rowid from trakt_oauth_states where expires_at <= ?1 limit ?2)',
 };
 
 const TABLES = Object.keys(STATEMENTS) as PurgeTable[];

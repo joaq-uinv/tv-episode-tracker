@@ -3,6 +3,7 @@ import { alertsRepository } from './alerts';
 import { passkeysRepository } from './passkeys';
 import { telegramRepository } from './telegram';
 import { trackedShowsRepository } from './trackedShows';
+import { traktRepository } from './trakt';
 import { usersRepository } from './users';
 import { watchStatesRepository } from './watchStates';
 
@@ -14,6 +15,7 @@ export function createRepositories(db: Db) {
     passkeys: passkeysRepository(db),
     telegram: telegramRepository(db),
     trackedShows: trackedShowsRepository(db),
+    trakt: traktRepository(db),
     users: usersRepository(db),
     watchStates: watchStatesRepository(db),
   };

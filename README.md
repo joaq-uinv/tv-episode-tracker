@@ -45,6 +45,14 @@ Sending needs no webhook, so an environment keeps sending through a bot while it
 
 If you skipped step 1, staging has no bot yet: give it a test bot later with the list above.
 
+### Trakt (one app, both environments)
+
+Trakt Sync uses one Trakt API app, kept as a Development app, for staging and production ([ADR 0007](docs/adr/0007-trakt-api-as-of-2026-12.md)). Sign-in uses PKCE: there is no Client Secret to store.
+
+1. On Trakt, connect a verified GitHub account in the developer panel, then create the app at `https://app.trakt.tv/settings/apps/api/new` with both callback URLs, one per line, exactly: `https://<staging host>/api/trakt/oauth/callback` and `https://<production host>/api/trakt/oauth/callback` (the host of `APP_ORIGIN` once it is set). Invite the staging test account to the app, so staging tests never touch your real history.
+2. From `apps/worker`, for each environment: `pnpm exec wrangler secret put TRAKT_CLIENT_ID --env <env>` (the app's Client ID, the same in both), then `TOKEN_ENCRYPTION_KEY` the same way: a random value of 32+ characters, e.g. `openssl rand -hex 32`, generated fresh for each environment and never shared. Changing it later makes the stored tokens unreadable, and Ajustes then asks to reconnect.
+3. In the app: Ajustes → Trakt → Vincular. A free Trakt account keeps one connected app at a time: linking may disconnect another app you use there.
+
 ### Healthchecks.io (per environment)
 
 The scheduled Worker pings a Healthchecks.io check after every tick. It pings `/fail` instead when a job has failed 3 times in a row, or at once when a tick itself throws (architecture §8, spec FR-70), so the Owner is emailed when ticks stop or break.

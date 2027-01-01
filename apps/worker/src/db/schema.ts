@@ -152,6 +152,60 @@ export const telegramLinkCodes = sqliteTable(
   ],
 );
 
+export const TRAKT_ACCOUNT_STATUSES = ['active', 'needs_relink'] as const;
+
+/**
+ * A User's linked Trakt account (spec FR-60, ADR 0007): at most one per User.
+ * Tokens are stored encrypted (AES-GCM, security/tokenCrypto.ts). The
+ * refresh token is single-use, so every refresh replaces both. The Trakt
+ * user is identified by its `uuid` (a username, and so the slug, can
+ * change); the slug is kept for display. The sync columns (cursors, reconcile
+ * pass) arrive with the steps that use them.
+ */
+export const traktAccounts = sqliteTable(
+  'trakt_accounts',
+  {
+    userId: text('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    traktUserUuid: text('trakt_user_uuid').notNull(),
+    traktUserSlug: text('trakt_user_slug').notNull(),
+    status: text('status', { enum: TRAKT_ACCOUNT_STATUSES }).notNull().default('active'),
+    /** The callback URL of the sign-in, sent again on every refresh. */
+    redirectUri: text('redirect_uri').notNull(),
+    /** Null until an import is first confirmed: push, pull and reconcile wait for it. */
+    syncStartedAt: integer('sync_started_at'),
+    accessTokenEnc: text('access_token_enc').notNull(),
+    refreshTokenEnc: text('refresh_token_enc').notNull(),
+    /** When the access token expires (epoch ms). */
+    expiresAt: integer('expires_at').notNull(),
+    linkedAt: integer('linked_at').notNull().default(now),
+  },
+  (t) => [check('trakt_accounts_status_check', oneOf(t.status, TRAKT_ACCOUNT_STATUSES))],
+);
+
+/**
+ * A Trakt sign-in in progress (PKCE, ADR 0007): the OAuth `state` is stored
+ * as its SHA-256 and the verifier encrypted, with a 10-minute expiry.
+ * Deleted when used, so a callback is accepted once; a new sign-in replaces
+ * the User's earlier ones. Purged a day past expiry (housekeeping step).
+ */
+export const traktOauthStates = sqliteTable(
+  'trakt_oauth_states',
+  {
+    stateHash: text('state_hash').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    codeVerifierEnc: text('code_verifier_enc').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+  },
+  (t) => [
+    index('trakt_oauth_states_user_idx').on(t.userId),
+    index('trakt_oauth_states_expires_idx').on(t.expiresAt),
+  ],
+);
+
 // ---------------------------------------------------------------------------
 // Shared Catalog tables: reference data, no user_id.
 // ---------------------------------------------------------------------------

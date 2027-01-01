@@ -57,6 +57,13 @@
       "when": 1797807178688,
       "tag": "0007_alerts_user_kind",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798829347647,
+      "tag": "0008_trakt_link",
+      "breakpoints": true
     }
   ]
 }

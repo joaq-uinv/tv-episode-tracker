@@ -16,6 +16,8 @@ export default defineConfig(async () => {
             BOOTSTRAP_TOKEN: 'test-bootstrap-token-0123456789abcdef',
             TELEGRAM_BOT_TOKEN: '123456:test-bot-token',
             TELEGRAM_WEBHOOK_SECRET: 'test-webhook-secret-0123456789abcdef',
+            TRAKT_CLIENT_ID: 'test-trakt-client-id',
+            TOKEN_ENCRYPTION_KEY: 'test-token-encryption-key-0123456789abcdef',
           },
         },
       }),

@@ -11,6 +11,8 @@ import {
   telegramLinkCodes,
   telegramLinks,
   trackedShows,
+  traktAccounts,
+  traktOauthStates,
   users,
   watchStates,
 } from '../src/db/schema';
@@ -47,6 +49,11 @@ async function snapshotB({ db, b }: TwoUsers) {
       .select()
       .from(telegramLinkCodes)
       .where(eq(telegramLinkCodes.userId, b)),
+    traktAccounts: await db.select().from(traktAccounts).where(eq(traktAccounts.userId, b)),
+    traktOauthStates: await db
+      .select()
+      .from(traktOauthStates)
+      .where(eq(traktOauthStates.userId, b)),
   };
 }
 
@@ -219,6 +226,80 @@ const cases: IsolationCase[] = [
     },
   },
   {
+    covers: 'trakt.account',
+    name: 'does not report B’s Trakt account',
+    async run({ repos, a }) {
+      expect(await repos.trakt.account(a)).toBeUndefined();
+    },
+  },
+  {
+    covers: 'trakt.startSignIn',
+    name: 'replaces only A’s own sign-ins',
+    async run({ repos, a }) {
+      await repos.trakt.startSignIn(a, `a-${a}`, 'v', 9e15);
+      expect(await repos.trakt.pendingSignIns(a, 0)).toBe(1);
+    },
+  },
+  {
+    covers: 'trakt.takeSignIn',
+    name: 'neither answers nor deletes B’s sign-in',
+    async run({ repos, a, bTraktStateHash }) {
+      expect(await repos.trakt.takeSignIn(a, bTraktStateHash, 0)).toBeUndefined();
+    },
+  },
+  {
+    covers: 'trakt.pendingSignIns',
+    name: 'does not count B’s sign-ins',
+    async run({ repos, a }) {
+      expect(await repos.trakt.pendingSignIns(a, 0)).toBe(0);
+    },
+  },
+  {
+    covers: 'trakt.insertAccount',
+    name: 'links A only, even for B’s Trakt user',
+    async run({ repos, a }) {
+      const tokens = { accessTokenEnc: 'x', refreshTokenEnc: 'y', expiresAt: 5 };
+      const account = { traktUserUuid: 'trakt-uuid-B', traktUserSlug: 's', redirectUri: 'r' };
+      expect(await repos.trakt.insertAccount(a, { ...account, ...tokens }, 1)).toBe(true);
+    },
+  },
+  {
+    covers: 'trakt.reconnect',
+    name: 'does not touch B’s account, even with B’s Trakt user',
+    async run({ repos, a }) {
+      const update = {
+        traktUserSlug: 's',
+        redirectUri: 'r',
+        accessTokenEnc: 'x',
+        refreshTokenEnc: 'y',
+        expiresAt: 5,
+      };
+      expect(await repos.trakt.reconnect(a, 'trakt-uuid-B', update)).toBe(false);
+    },
+  },
+  {
+    covers: 'trakt.replaceTokens',
+    name: 'does not replace B’s tokens, even given B’s refresh token',
+    async run({ repos, a, b }) {
+      const tokens = { accessTokenEnc: 'x', refreshTokenEnc: 'y', expiresAt: 5 };
+      expect(await repos.trakt.replaceTokens(a, `refresh-${b}`, tokens)).toBe(false);
+    },
+  },
+  {
+    covers: 'trakt.markNeedsRelink',
+    name: 'does not mark B’s account, even given B’s refresh token',
+    async run({ repos, a, b }) {
+      expect(await repos.trakt.markNeedsRelink(a, `refresh-${b}`)).toBe(false);
+    },
+  },
+  {
+    covers: 'trakt.unlink',
+    name: 'deletes neither B’s account nor B’s sign-ins',
+    async run({ repos, a }) {
+      expect(await repos.trakt.unlink(a)).toBeUndefined();
+    },
+  },
+  {
     covers: 'users.isOwner',
     name: 'is false for A when another User is the earliest',
     async run({ db, repos, a }) {
@@ -362,6 +443,20 @@ const httpCases: { name: string; run: (ctx: TwoUsers, cookie: string) => Promise
       expect((await client().call('/telegram/link', { cookie, method: 'DELETE' })).status).toBe(
         204,
       );
+    },
+  },
+  {
+    name: 'Trakt: A sees, starts, finishes and unlinks only A’s own link',
+    async run({ b }, cookie) {
+      const status = await client().call('/trakt/link', { cookie });
+      expect(await status.json()).toMatchObject({ linked: false, username: null });
+      const start = await client().call('/trakt/oauth/start', { cookie, body: { userId: b } });
+      expect(start.status).toBe(200);
+      // A state A never started is refused; B's sign-in stays (snapshot).
+      const cb = await client().call(`/trakt/oauth/callback?state=${b}&code=c`, { cookie });
+      expect(cb.headers.get('Location')).toBe('/ajustes?trakt=expired');
+      const del = await client().call('/trakt/link', { cookie, method: 'DELETE' });
+      expect(await del.json()).toEqual({ revoked: false });
     },
   },
   {

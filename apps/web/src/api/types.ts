@@ -95,6 +95,16 @@ export interface TelegramLink {
   linkedAt: number | null;
 }
 
+export interface TraktLink {
+  /** False until the Owner sets the Trakt app's secrets. */
+  available: boolean;
+  linked: boolean;
+  /** `needs_relink`: Trakt refused a token refresh; "Reconectar" (spec FR-60). */
+  status: 'active' | 'needs_relink' | null;
+  username: string | null;
+  linkedAt: number | null;
+}
+
 export interface TelegramLinkCode {
   code: string;
   expiresAt: number;

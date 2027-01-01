@@ -24,6 +24,8 @@ export function client(ip = `10.${rand()}.${rand()}.${rand()}`) {
     const res = await exports.default.fetch(`${ORIGIN}/api${path}`, {
       method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
       headers,
+      // A redirect (the Trakt callback) is returned as is, not followed.
+      redirect: 'manual',
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });
     const set = res.headers.get('Set-Cookie');

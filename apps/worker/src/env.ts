@@ -28,4 +28,17 @@ export interface Env {
    * anyone ping the check). Unset: no pings (spec FR-70).
    */
   HEALTHCHECK_URL?: string;
+  /**
+   * The Trakt API app's Client ID (ADR 0007). Public (it is in every
+   * authorize URL), kept as a Wrangler secret for uniformity. There is no
+   * Client Secret: sign-in uses PKCE. Unset: Trakt is off.
+   */
+  TRAKT_CLIENT_ID?: string;
+  /**
+   * Key material for the AES-GCM encryption of Trakt tokens and PKCE
+   * verifiers (spec FR-60): a random value of 32+ characters, generated per
+   * environment and never shared. Unset or shorter: Trakt is off. Changing
+   * it makes stored tokens unreadable, so the User links again.
+   */
+  TOKEN_ENCRYPTION_KEY?: string;
 }
