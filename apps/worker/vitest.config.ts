@@ -23,7 +23,7 @@ export default defineConfig(async () => {
       }),
     ],
     test: {
-      setupFiles: ['./test/applyMigrations.ts', './test/warmApi.ts'],
+      setupFiles: ['./test/applyMigrations.ts'],
       // A local HTTP server for the tests that need workerd's own fetch.
       globalSetup: ['./test/slowServer.ts'],
     },

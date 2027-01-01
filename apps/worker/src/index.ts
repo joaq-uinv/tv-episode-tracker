@@ -1,4 +1,5 @@
 import type { Env } from './env';
+import { app } from './http/api';
 import { pingHealthcheck, tickHealth } from './providers/healthchecks';
 import { describeForLog, envSecrets } from './security/redact';
 import { DEFAULT_LIMITS, runTick } from './services/scheduler/dispatcher';
@@ -10,12 +11,9 @@ function withoutDb(env: Env): Omit<Env, 'DB'> {
 }
 
 export default {
-  // The HTTP API, imported on the first request only: a cold scheduled tick
-  // then skips evaluating it (architecture §8).
-  async fetch(request, env, ctx) {
-    const { app } = await import('./http/api');
-    return app.fetch(request, env, ctx);
-  },
+  // The HTTP API (architecture §6), loaded at start-up like the rest of the
+  // bundle: start-up is not billed to a tick (architecture §8).
+  fetch: app.fetch,
   // The dispatcher (architecture §8), on the every-5-minutes Cron Trigger.
   async scheduled(controller, env) {
     const stepEnv = withoutDb(env);
