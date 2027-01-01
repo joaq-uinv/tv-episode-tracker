@@ -1,6 +1,6 @@
 # UX & Visual Design — TV Episode Tracker
 
-Status: agreed · Last updated: 2026-12-31
+Status: agreed · Last updated: 2027-01-01
 UI copy is Rioplatense Spanish (`es-AR`); examples below are shown in Spanish as they will appear. Interactive mockup: https://claude.ai/artifact/6yHtDpM7XHz5yJezjKoH7L (sources in [`mockup/`](mockup/)).
 
 ## 1. Principles
@@ -64,7 +64,7 @@ Groups:
 1. **Cuenta**: name, time zone (default Buenos Aires), passkeys list (add / revoke), recovery codes (regenerate).
 2. **Notificaciones**: channels (Telegram ✓ / Web Push — phase 3), Quiet Hours (from/to), Weekly Digest toggle.
 3. **Telegram**: linked status; "Vincular" shows an 8-character code (as "4F2K 9QXA") + "Enviá `/link 4F2K9QXA` a @<bot>", with a deep link `https://t.me/<bot>?start=4F2K9QXA`, and a countdown of its 10 minutes; "Desvincular", confirmed in a sheet that says the chat stops getting alerts and pending ones are dropped (spec FR-42).
-4. **Trakt**: linked user; last sync; "Reimportar"; "Sin coincidencia (3)" → list.
+4. **Trakt**: "Vincular" when unlinked; linked user; last sync; "Reimportar"; "Sin coincidencia (3)" → list. While an import runs: "Importando… 40 de 120 series", then "Ver vista previa" (matched Shows and the Not matched list) with "Confirmar" and "Cancelar". If Trakt refused a token refresh: "Hay que volver a conectar Trakt" with "Reconectar"; changes made meanwhile are sent after it (spec FR-60).
 5. **Mis datos**: "Exportar (JSON)", "Borrar cuenta" (red; requires passkey confirmation).
 6. **Estado del sistema** (Owner only: neither asked for nor shown for other Users): each scheduled job by its Spanish name ("Actualización del catálogo", …) with "Última pasada completa: hace 2 h" (counted from when that pass started; "nunca" before the first) and, when failing, "Falló N veces seguidas" ("Falló la última vez" for one) plus the last error; then "Avisos en cola", "Bot de Telegram" and "Healthchecks" (Configurado / Sin configurar). Phase 2 adds last Trakt sync and outbox pending.
 

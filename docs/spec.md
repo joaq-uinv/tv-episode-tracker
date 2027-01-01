@@ -1,6 +1,6 @@
 # Product Spec — TV Episode Tracker
 
-Status: agreed · Last updated: 2026-12-31
+Status: agreed · Last updated: 2027-01-01
 Glossary: see [`CONTEXT.md`](../CONTEXT.md). Decisions: see [`docs/adr/`](adr/).
 
 ## 1. Problem
@@ -89,8 +89,8 @@ The Owner follows many TV shows and uses Trakt, but Trakt's new-episode notifica
 
 ### 5.7 Trakt Sync
 
-- **FR-60** Link Trakt via OAuth from the PWA. Tokens are stored encrypted (AES-GCM, key held as a platform secret) and refreshed before expiry.
-- **FR-61** On linking, import the full watched history (first watched date kept) and add the corresponding Shows as Tracked Shows with status Watching (User can review before confirming).
+- **FR-60** Link Trakt via OAuth (with PKCE) from the PWA. Tokens are stored encrypted (AES-GCM, key held as a platform secret) and refreshed before expiry. If Trakt refuses a refresh, the PWA shows Trakt as needing to be reconnected; changes keep queuing and are sent once it is reconnected (ADR 0007).
+- **FR-61** On linking, import the full watched history (first watched date kept) and add the corresponding Shows as Tracked Shows with status Watching (User can review before confirming). The import runs in the background; the PWA shows its progress and the preview once it is ready, and nothing changes until the User confirms.
 - **FR-62** Every Watched/Unwatched change in the app is pushed to Trakt through an outbox with retries. Before retrying an "add to history", check Trakt to avoid duplicate plays.
 - **FR-63** Every 15 minutes, check Trakt `last_activities`; if episode activity changed, pull history since the last cursor and apply it.
 - **FR-64** Daily reconcile: diff the full Trakt watched set; an Episode unwatched on Trakt becomes Unwatched in the app unless the app changed it after the previous reconcile (then the app wins and is pushed again).

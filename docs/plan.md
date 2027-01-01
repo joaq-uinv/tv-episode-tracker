@@ -1,6 +1,6 @@
 # Delivery Plan — TV Episode Tracker
 
-Status: agreed · Last updated: 2026-12-31
+Status: agreed · Last updated: 2027-01-01
 Inputs: [`spec.md`](spec.md), [`architecture.md`](architecture.md), [`design.md`](design.md), [`adr/`](adr/).
 
 Approach: vertical slices, test-first for domain rules and isolation. Each phase ends deployable. Estimates assume one developer part-time and are indicative.
@@ -78,10 +78,16 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 
 ## Phase 2 — Trakt Sync (≈ 1–1.5 weeks)
 
-- [ ] Trakt OAuth app; link/unlink; AES-GCM token encryption; proactive refresh.
-- [ ] Matching (TVDB/IMDb → TVmaze; season/number) + `sync_issues` report.
-- [ ] Import preview + confirm; Re-import.
-- [ ] Outbox push with backoff and pre-check before retrying `add`.
+Order: link first, then import (the most value: it brings the history in), then push, then pull and reconcile. Each slice is a pull request that works on its own.
+
+- [x] Update the design to Trakt's current API: PKCE without a Client Secret, 7-day access tokens with single-use refresh tokens, rate limits, paginated watched endpoints, the import as a scheduler step, one Development app, the free account's one-app limit ([ADR 0007](adr/0007-trakt-api-as-of-2026-12.md)).
+- [ ] Before the scheduler steps below: specify how the Trakt steps act per User under the isolation rules (architecture §5.1).
+- [ ] Owner: before linking, the Trakt app and secrets (Owner setup checklist, item 3), a separate Trakt account for staging, and, since the Owner's account is free (one connected community app), whether any other app connected to it may be disconnected.
+- [ ] Trakt OAuth with PKCE (`trakt_oauth_states`); link/unlink (revoke); AES-GCM token encryption; refresh at most 2 days before expiry, storing the new pair first; `needs_relink` and "Reconectar" in Ajustes.
+- [ ] Before the import: the staging CPU measure of Phase 1e, since Trakt adds work to the ticks.
+- [ ] Matching (TVDB/IMDb → TVmaze via its lookup; season/number) + `sync_issues` report.
+- [ ] Import as the `traktImport` step, with progress and preview in Ajustes, then confirm or cancel; Re-import.
+- [ ] Outbox push with backoff, at most one `POST` per second per User, and pre-check before retrying `add`.
 - [ ] Pull via `last_activities` + paginated history; daily reconcile with removals (ADR 0004).
 - [ ] Integration tests with recorded Trakt fixtures, including duplicate-play prevention.
 - [ ] Trakt's last sync and pending outbox items in Ajustes → Estado del sistema (spec FR-72).
@@ -105,7 +111,7 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 
 1. Create a Cloudflare account (free) and a GitHub repository.
 2. Create one Telegram bot per environment with @BotFather and keep each token (a bot has one webhook).
-3. Register a Trakt API application (redirect URI = `https://<domain>/api/trakt/oauth/callback`).
+3. Register one Trakt API application, kept as a Development app (it needs a verified GitHub account connected in Trakt's developer panel), with both callback URLs (`https://<staging host>/api/trakt/oauth/callback` and `https://<production host>/api/trakt/oauth/callback`); PKCE needs no Client Secret. Store its Client ID as `TRAKT_CLIENT_ID` and a fresh random `TOKEN_ENCRYPTION_KEY` in each environment ([ADR 0007](adr/0007-trakt-api-as-of-2026-12.md)).
 4. Create one Healthchecks.io check per environment (period 5 min, grace 15 min) and store each ping URL as that environment's `HEALTHCHECK_URL` secret (README: Healthchecks.io).
 5. Store all secrets with `wrangler secret put` (never in the repo), starting with `BOOTSTRAP_TOKEN` for the first passkey.
 6. Create the GitHub environment `production` (main only, the Owner as required reviewer, the Cloudflare secrets) and run "Deploy production" (README: Production).
@@ -113,5 +119,6 @@ Approach: vertical slices, test-first for domain rules and isolation. Each phase
 ## Open risks to watch
 
 - Free-tier CPU limit (10 ms per tick; not measurable from inside a Worker, so measured in staging; fallback: Workers Paid, $5/month).
-- Trakt API changes (pagination of watched endpoints already announced).
+- Trakt API changes (ADR 0007 records the API as checked on 2026-12-31; watched endpoints are paginated since July 2026).
+- The Owner's free Trakt account allows one connected community app: linking this app may mean disconnecting another (ADR 0007).
 - TVmaze coverage for non-US/UK shows.
