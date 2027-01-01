@@ -515,10 +515,39 @@ describe('traktImport step', () => {
       })(vi.mocked(globalThis.fetch).getMockImplementation()!),
     );
     for (let i = 0; i < 6; i++) await tick(T0 + i * 5 * 60_000);
+    // "Dos" is the last Show left: nothing else succeeds meanwhile, so it
+    // is settled only once it has failed for a day.
+    expect(await importOf(userId)).toMatchObject({ status: 'running' });
+    await tick(T0 + 25 * 60 * 60_000);
+    await tick(T0 + 25 * 60 * 60_000 + 5 * 60_000);
     expect(await importOf(userId)).toMatchObject({ status: 'ready' });
     const preview = await repos.traktImport.preview(userId);
     expect(preview.matched.map((m) => m.name)).toEqual(['Uno']);
     expect(preview.notMatched.map((n) => n.title).sort()).toEqual(['Dos', 'Ninguna']);
+  });
+
+  it('drops no Show during a TVmaze outage: the import resumes once TVmaze is back', async () => {
+    const fake = fakeApis();
+    const userId = await linkedUser();
+    await seedCatalog(fake);
+    const working = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    let down = true;
+    vi.mocked(globalThis.fetch).mockImplementation((input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (down && url.startsWith('https://api.tvmaze.com/')) {
+        return Promise.resolve(new Response('{}', { status: 503 }));
+      }
+      return working(input, init);
+    });
+    // 45 minutes down: every Show fails, none is counted against.
+    for (let i = 0; i < 9; i++) await tick(T0 + i * 5 * 60_000);
+    expect(await importOf(userId)).toMatchObject({ status: 'running' });
+    down = false;
+    for (let i = 9; i < 13; i++) await tick(T0 + i * 5 * 60_000);
+    expect(await importOf(userId)).toMatchObject({ status: 'ready' });
+    const preview = await repos.traktImport.preview(userId);
+    expect(preview.matched.map((m) => m.name)).toEqual(['Dos', 'Uno']);
+    expect(preview.notMatched.map((n) => n.title)).toEqual(['Ninguna']);
   });
 
   it('uses the Catalog copy it holds when reloading a stale Show fails', async () => {

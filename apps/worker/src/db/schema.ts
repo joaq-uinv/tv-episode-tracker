@@ -221,6 +221,8 @@ export const traktImports = sqliteTable(
     showsDone: integer('shows_done').notNull().default(0),
     startedAt: integer('started_at').notNull(),
     readyAt: integer('ready_at'),
+    /** Show units (matches, history pages) that succeeded: evidence an upstream works. */
+    unitsOk: integer('units_ok').notNull().default(0),
   },
   (t) => [
     index('trakt_imports_ready_idx').on(t.status, t.readyAt),
@@ -257,8 +259,21 @@ export const traktImportShows = sqliteTable(
       .notNull(),
     match: text('match', { enum: TRAKT_MATCHES }).notNull().default('pending'),
     historyPage: integer('history_page'),
-    /** Failed units in a row for this Show; settled after 3 (it cannot stall the import). */
+    /**
+     * Failures of this Show counted as its own: one counts only if some other
+     * Show's unit succeeded since its previous failure (an outage is not about
+     * one Show). Settled after 3, or after failing for a day, so it cannot
+     * stall the import.
+     */
     attempts: integer('attempts').notNull().default(0),
+    /** The import's `units_ok` at this Show's last failure. */
+    failedAtUnits: integer('failed_at_units'),
+    /**
+     * When this Show's current run of failures began (null: its last unit
+     * succeeded). A Show failing for a day is settled too, even with no
+     * other Show left to succeed meanwhile (the last one).
+     */
+    failingSince: integer('failing_since'),
   },
   (t) => [
     primaryKey({ columns: [t.userId, t.traktShowId] }),

@@ -398,7 +398,7 @@ const cases: IsolationCase[] = [
     name: 'neither counts nor settles B’s staged Show',
     async run({ repos, a, bTraktShowId }) {
       for (let i = 0; i < 3; i++) {
-        expect(await repos.traktImport.recordShowFailure(a, 5_000, bTraktShowId)).toBe(false);
+        expect(await repos.traktImport.recordShowFailure(a, 5_000, bTraktShowId, 9e15)).toBe(false);
       }
     },
   },

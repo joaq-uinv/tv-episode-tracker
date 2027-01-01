@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "eb11856b-24e1-4f87-a9b3-c50fc5c02417",
+  "id": "3172c4d9-58ad-4077-a930-bfeebd97bb5c",
   "prevId": "77dbf51d-abf6-4b89-8de2-098330747fea",
   "tables": {
     "alert_episodes": {
@@ -1492,6 +1492,20 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
+        },
+        "failed_at_units": {
+          "name": "failed_at_units",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "failing_since": {
+          "name": "failing_since",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {},
@@ -1614,6 +1628,14 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "units_ok": {
+          "name": "units_ok",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         }
       },
       "indexes": {

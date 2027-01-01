@@ -22,6 +22,8 @@ CREATE TABLE `trakt_import_shows` (
 	`match` text DEFAULT 'pending' NOT NULL,
 	`history_page` integer,
 	`attempts` integer DEFAULT 0 NOT NULL,
+	`failed_at_units` integer,
+	`failing_since` integer,
 	PRIMARY KEY(`user_id`, `trakt_show_id`),
 	FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`show_id`) REFERENCES `shows`(`id`) ON UPDATE no action ON DELETE no action,
@@ -39,6 +41,7 @@ CREATE TABLE `trakt_imports` (
 	`shows_done` integer DEFAULT 0 NOT NULL,
 	`started_at` integer NOT NULL,
 	`ready_at` integer,
+	`units_ok` integer DEFAULT 0 NOT NULL,
 	FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade,
 	CONSTRAINT "trakt_imports_kind_check" CHECK("kind" in ('import', 'reimport')),
 	CONSTRAINT "trakt_imports_status_check" CHECK("status" in ('running', 'ready', 'confirmed', 'cancelled', 'failed'))

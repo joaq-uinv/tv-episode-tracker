@@ -114,7 +114,7 @@ trakt.get('/import', requireUser, async (c) => {
   const repo = c.var.repos.traktImport;
   const [imp, issues] = await Promise.all([repo.get(c.var.userId), repo.issues(c.var.userId)]);
   const listing =
-    imp?.status === 'running' && (imp.cursor === null || imp.cursor.includes('"list"'));
+    imp?.status === 'running' && (imp.cursor === null || !imp.cursor.includes('"shows"'));
   return c.json({
     status: imp?.status ?? 'none',
     kind: imp?.kind ?? null,

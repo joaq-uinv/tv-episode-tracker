@@ -80,9 +80,10 @@ type Stop = 'budget' | 'later';
  * Writes nothing the User sees. The caps are per tick, over every User. A
  * User whose work fails is skipped for the tick (the others still run, and
  * the run then fails, so the Owner is told after three in a row; the next
- * pass starts again from the first User). A staged Show that fails 3 units
- * in a row is settled (not matched, or its history read stops) so it cannot
- * stall the import. The job cursor is the last User handled.
+ * pass starts again from the first User). A staged Show that keeps failing
+ * while other Shows succeed (3 times), or for a day, is settled (not
+ * matched, or its history read stops) so it cannot stall the import; an
+ * outage (every Show failing) settles nothing in that day. The job cursor is the last User handled.
  */
 export const traktImport: Step = {
   name: 'traktImport',
@@ -130,7 +131,11 @@ export const traktImport: Step = {
         try {
           stop = await forUser(user);
         } catch (error) {
-          if (budgetCut(error)) throw error;
+          // A cut after an earlier User failed: still report that failure.
+          if (budgetCut(error)) {
+            if (failure) fail();
+            throw error;
+          }
           failure ??= error instanceof Error ? error : new Error(String(error));
           console.warn(
             JSON.stringify({
@@ -305,7 +310,8 @@ async function importWork(
       } catch (error) {
         // TVmaze asked to slow down: the rest waits for the next tick.
         if (error instanceof CatalogRateLimitError) return 'later';
-        if (!budgetCut(error)) await repo.recordShowFailure(userId, startedAt, show.traktShowId);
+        if (!budgetCut(error))
+          await repo.recordShowFailure(userId, startedAt, show.traktShowId, ctx.now);
         throw error;
       }
       await repo.saveMatch(userId, startedAt, show.traktShowId, showId);
@@ -323,7 +329,7 @@ async function importWork(
       if (!(error instanceof TraktError && error.status === 404)) {
         const account = error instanceof TraktError && [401, 429].includes(error.status);
         if (!account && !budgetCut(error)) {
-          await repo.recordShowFailure(userId, startedAt, show.traktShowId);
+          await repo.recordShowFailure(userId, startedAt, show.traktShowId, ctx.now);
         }
         throw error;
       }
