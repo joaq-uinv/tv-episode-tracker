@@ -2,11 +2,16 @@ packages:
   - apps/*
   - packages/*
 
-# Security fix (Dependabot alerts for glob GHSA-3g3m-2fjr-6pw4 and minimatch
-# GHSA-g3hv-75wg-m249 / GHSA-c859-jr93-m5j4). workbox-build 7.4.1, the latest,
-# pins glob ^11, which has no patched release, so Dependabot cannot update it.
-# glob 14 keeps the globSync(pattern, { cwd, follow, ignore }) call that
-# workbox-build makes and pulls a patched minimatch 11. Build-time only (the
-# PWA's precache list). Drop this once workbox-build allows a patched glob.
+# Security fixes for packages whose dependents pin a vulnerable version, so
+# Dependabot cannot update them. Development and build tools only: none of them
+# reaches the deployed Worker.
 overrides:
-  workbox-build>glob: ^14.0.9
+  # miniflare (wrangler dev and the worker tests) pins ws 8.23.1, which has four
+  # denial-of-service advisories fixed by 8.23.4. Drop this once miniflare
+  # depends on ws 8.23.4 or later.
+  miniflare>ws: ^8.23.4
+  # workbox-build 7.4.1, the latest, pins glob ^11, which has no patched release.
+  # glob 15 keeps the globSync(pattern, { cwd, follow, ignore }) call that
+  # workbox-build makes for the PWA's precache list. Drop this once
+  # workbox-build allows glob 15.0.14 or later.
+  workbox-build>glob: ^15.0.14
