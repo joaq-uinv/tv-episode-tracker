@@ -223,6 +223,12 @@ export const traktImports = sqliteTable(
     readyAt: integer('ready_at'),
     /** Show units (matches, history pages) that succeeded: evidence an upstream works. */
     unitsOk: integer('units_ok').notNull().default(0),
+    /**
+     * When a Show unit (a match or history page, succeeded or failed) last
+     * ran. A gap of over an hour before the next unit (say, days with the
+     * link broken) starts every failing Show's run again (`failing_since`).
+     */
+    lastUnitAt: integer('last_unit_at'),
   },
   (t) => [
     index('trakt_imports_ready_idx').on(t.status, t.readyAt),
@@ -262,18 +268,25 @@ export const traktImportShows = sqliteTable(
     /**
      * Failures of this Show counted as its own: one counts only if some other
      * Show's unit succeeded since its previous failure (an outage is not about
-     * one Show). Settled after 3, or after failing for a day, so it cannot
-     * stall the import.
+     * one Show). Settled on a third counted failure once failing for an hour;
+     * or once every Show left has been failing for a day (`recordShowFailure`),
+     * so it cannot stall the import.
      */
     attempts: integer('attempts').notNull().default(0),
-    /** The import's `units_ok` at this Show's last failure. */
+    /**
+     * The import's `units_ok` at this Show's last failure (null: its last
+     * unit succeeded). The Show is tried again once RETRY_AFTER_UNITS other
+     * units have succeeded (`nextShow`).
+     */
     failedAtUnits: integer('failed_at_units'),
     /**
      * When this Show's current run of failures began (null: its last unit
-     * succeeded). A Show failing for a day is settled too, even with no
-     * other Show left to succeed meanwhile (the last one).
+     * succeeded). A gap of over an hour in the import's units
+     * (`trakt_imports.last_unit_at`) starts a new run.
      */
     failingSince: integer('failing_since'),
+    /** When this Show last failed (null: its last unit succeeded); failing Shows take turns by it. */
+    lastFailedAt: integer('last_failed_at'),
   },
   (t) => [
     primaryKey({ columns: [t.userId, t.traktShowId] }),
