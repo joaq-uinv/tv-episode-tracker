@@ -96,8 +96,12 @@ const UNMATCHED_EPISODES = `
 
 /** Failed units in a row after which a staged Show is settled (recordShowFailure). */
 export const MAX_SHOW_ATTEMPTS = 3;
-/** A Show failing this long is settled even without that evidence (e.g. the last Show left). */
+/** The last Show left unhandled, failing this long, is settled without that evidence. */
 export const SETTLE_AFTER_MS = 24 * 60 * 60 * 1000;
+/** A gap this long between two failures of a Show starts a new run (`failing_since`). */
+export const FAILURE_GAP_MS = 60 * 60 * 1000;
+/** Other Shows' units that succeed before a failed Show is tried again. */
+export const RETRY_AFTER_UNITS = 2;
 
 /** SQL: the User's (?1) import that started at `startedAt` is still `running`. */
 const running = (startedAt: number) =>
@@ -264,16 +268,23 @@ export function traktImportRepository(db: Db) {
       ]);
     },
 
-    /** The next staged Show not yet handled: by Trakt id, the ones that failed last. */
+    /**
+     * The next staged Show not yet handled. A Show that failed waits until
+     * RETRY_AFTER_UNITS other units have succeeded, then goes first; when
+     * every Show left has failed (an outage), the one that failed longest
+     * ago goes first, so no failing Show blocks the others. Otherwise by
+     * Trakt id.
+     */
     async nextShow(userId: UserId): Promise<StagedShow | undefined> {
+      const unitsOk = sql`(select ${traktImports.unitsOk} from ${traktImports} where ${traktImports.userId} = ${userId})`;
       const [row] = await db
         .select()
         .from(traktImportShows)
         .where(and(eq(traktImportShows.userId, userId), sql`not ${HANDLED}`))
-        // A Show that failed goes after the others, which can then succeed.
         .orderBy(
-          traktImportShows.attempts,
-          traktImportShows.failedAtUnits,
+          sql`coalesce(${traktImportShows.failedAtUnits} + ${RETRY_AFTER_UNITS}, ${unitsOk})`,
+          sql`${traktImportShows.lastFailedAt} is null`,
+          traktImportShows.lastFailedAt,
           traktImportShows.traktShowId,
         )
         .limit(1);
@@ -295,7 +306,7 @@ export function traktImportRepository(db: Db) {
       const update = d1
         .prepare(
           `update trakt_import_shows set match = ?3, show_id = ?4, history_page = ?5, attempts = 0,
-             failing_since = null
+             failed_at_units = null, failing_since = null, last_failed_at = null
            where user_id = ?1 and trakt_show_id = ?2 and ${guard}`,
         )
         .bind(
@@ -327,12 +338,14 @@ export function traktImportRepository(db: Db) {
      * failure counts against the Show only if another Show's unit succeeded
      * since its previous one: during an outage (TVmaze or Trakt down, every
      * Show failing) nothing is counted. After MAX_SHOW_ATTEMPTS such
-     * failures, or after failing for SETTLE_AFTER_MS (the last Show left has
-     * no other to succeed), the Show is settled, so one Show the Catalog or Trakt keeps
+     * failures the Show is settled, so one Show the Catalog or Trakt keeps
      * failing for cannot stall the import: a pending match becomes not
-     * matched; a history read stops, keeping the watched list's dates. A
-     * failing Show is also tried after the others (`nextShow`). Answers
-     * whether it settled the Show.
+     * matched; a history read stops, keeping the watched list's dates. The
+     * last Show left unhandled has no other to succeed meanwhile: it is
+     * settled after failing for SETTLE_AFTER_MS with no gap over
+     * FAILURE_GAP_MS (a gap, such as a day with the link broken, starts a
+     * new run). A failed Show waits its turn (`nextShow`). Answers whether
+     * it settled the Show.
      */
     async recordShowFailure(
       userId: UserId,
@@ -349,17 +362,24 @@ export function traktImportRepository(db: Db) {
                attempts = case when failed_at_units is null or failed_at_units < ${unitsOk}
                  then attempts + 1 else attempts end,
                failed_at_units = ${unitsOk},
-               failing_since = coalesce(failing_since, ?3)
+               failing_since = case when last_failed_at is null or last_failed_at < ?3 - ?4
+                 then ?3 else coalesce(failing_since, ?3) end,
+               last_failed_at = ?3
              where user_id = ?1 and trakt_show_id = ?2 and ${guard}`,
           )
-          .bind(userId, traktShowId, now),
+          .bind(userId, traktShowId, now, FAILURE_GAP_MS),
         d1
           .prepare(
             `update trakt_import_shows set attempts = 0,
                match = case when match = 'pending' then 'not_matched' else match end,
                show_id = case when match = 'pending' then null else show_id end,
-               history_page = null, failing_since = null
-             where user_id = ?1 and trakt_show_id = ?2 and (attempts >= ?3 or failing_since <= ?4) and ${guard}
+               history_page = null, failed_at_units = null, failing_since = null,
+               last_failed_at = null
+             where user_id = ?1 and trakt_show_id = ?2 and ${guard}
+               and (attempts >= ?3 or (failing_since <= ?4 and not exists (
+                 select 1 from trakt_import_shows o where o.user_id = ?1
+                   and o.trakt_show_id <> ?2
+                   and (o.match = 'pending' or o.history_page is not null))))
              returning trakt_show_id`,
           )
           .bind(userId, traktShowId, MAX_SHOW_ATTEMPTS, now - SETTLE_AFTER_MS),
@@ -380,7 +400,7 @@ export function traktImportRepository(db: Db) {
         d1
           .prepare(
             `update trakt_import_shows set watched = json(?3), history_page = ?4, attempts = 0,
-             failing_since = null
+             failed_at_units = null, failing_since = null, last_failed_at = null
              where user_id = ?1 and trakt_show_id = ?2 and ${running(startedAt)}`,
           )
           .bind(userId, traktShowId, JSON.stringify(watched), nextPage),

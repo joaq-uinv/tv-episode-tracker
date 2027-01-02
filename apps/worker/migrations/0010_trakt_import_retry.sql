@@ -1,0 +1,1 @@
+ALTER TABLE `trakt_import_shows` ADD `last_failed_at` integer;

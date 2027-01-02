@@ -262,18 +262,25 @@ export const traktImportShows = sqliteTable(
     /**
      * Failures of this Show counted as its own: one counts only if some other
      * Show's unit succeeded since its previous failure (an outage is not about
-     * one Show). Settled after 3, or after failing for a day, so it cannot
-     * stall the import.
+     * one Show). Settled after 3 (or, for the last Show left, after failing
+     * for a day), so it cannot stall the import.
      */
     attempts: integer('attempts').notNull().default(0),
-    /** The import's `units_ok` at this Show's last failure. */
+    /**
+     * The import's `units_ok` at this Show's last failure (null: its last
+     * unit succeeded). The Show is tried again once RETRY_AFTER_UNITS other
+     * units have succeeded (`nextShow`).
+     */
     failedAtUnits: integer('failed_at_units'),
     /**
      * When this Show's current run of failures began (null: its last unit
-     * succeeded). A Show failing for a day is settled too, even with no
-     * other Show left to succeed meanwhile (the last one).
+     * succeeded). A gap of over an hour between failures starts a new run.
+     * The last Show left unhandled, failing for a day, is settled too: no
+     * other Show is left to succeed meanwhile.
      */
     failingSince: integer('failing_since'),
+    /** When this Show last failed (null: its last unit succeeded); failing Shows take turns by it. */
+    lastFailedAt: integer('last_failed_at'),
   },
   (t) => [
     primaryKey({ columns: [t.userId, t.traktShowId] }),

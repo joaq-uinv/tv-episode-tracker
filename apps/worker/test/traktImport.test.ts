@@ -516,10 +516,12 @@ describe('traktImport step', () => {
     );
     for (let i = 0; i < 6; i++) await tick(T0 + i * 5 * 60_000);
     // "Dos" is the last Show left: nothing else succeeds meanwhile, so it
-    // is settled only once it has failed for a day.
+    // is settled only once it has failed for a day, tried at least hourly.
     expect(await importOf(userId)).toMatchObject({ status: 'running' });
-    await tick(T0 + 25 * 60 * 60_000);
-    await tick(T0 + 25 * 60 * 60_000 + 5 * 60_000);
+    for (let at = T0 + 55 * 60_000; at < T0 + DAY; at += 55 * 60_000) await tick(at);
+    expect(await importOf(userId)).toMatchObject({ status: 'running' });
+    await tick(T0 + DAY + 30 * 60_000);
+    await tick(T0 + DAY + 35 * 60_000);
     expect(await importOf(userId)).toMatchObject({ status: 'ready' });
     const preview = await repos.traktImport.preview(userId);
     expect(preview.matched.map((m) => m.name)).toEqual(['Uno']);
@@ -685,6 +687,98 @@ describe('traktImport step', () => {
       { s: 1, n: 2, w: 30 },
       { s: 2, n: 1, w: 40 },
     ]);
+  });
+});
+
+describe('failing staged Shows', () => {
+  const HOUR = 3_600_000;
+
+  /** A running import at T0 with pending staged Shows, by Trakt id. */
+  async function stagedImport(ids: number[]) {
+    const userId = await linkedUser();
+    expect(await repos.traktImport.start(userId, 'import', T0)).toBe(true);
+    await db.insert(traktImportShows).values(
+      ids.map((traktShowId) => ({
+        userId,
+        traktShowId,
+        title: `Show ${traktShowId}`,
+        externalIds: { tvdb: null, imdb: null, tmdb: null },
+        watched: [],
+      })),
+    );
+    const fail = (id: number, at: number) =>
+      repos.traktImport.recordShowFailure(userId, T0, id, at);
+    const succeed = (id: number) => repos.traktImport.saveMatch(userId, T0, id, null);
+    const next = async () => (await repos.traktImport.nextShow(userId))?.traktShowId;
+    return { userId, fail, succeed, next };
+  }
+
+  it('tries a failed Show again after others succeed, and settles it after 3 counted failures', async () => {
+    const { fail, succeed, next } = await stagedImport([1, 2, 3, 4]);
+    expect(await next()).toBe(1);
+    // Its first failure counts; it waits its turn.
+    expect(await fail(1, T0)).toBe(false);
+    expect(await next()).toBe(2);
+    await succeed(2);
+    expect(await next()).toBe(3);
+    await succeed(3);
+    // Two other units succeeded: its turn again, before the untried one.
+    expect(await next()).toBe(1);
+    expect(await fail(1, T0 + 1)).toBe(false);
+    expect(await next()).toBe(4);
+    await succeed(4);
+    // The last Show left: a third counted failure settles it, with no day to wait.
+    expect(await next()).toBe(1);
+    expect(await fail(1, T0 + 2)).toBe(true);
+    expect(await next()).toBeUndefined();
+  });
+
+  it('settles a failing Show after 3 counted failures among healthy ones', async () => {
+    const { fail, succeed, next } = await stagedImport([1, 2, 3, 4, 5, 6, 7, 8]);
+    const settled: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const id = await next();
+      if (id === undefined) break;
+      if (id === 1) {
+        if (await fail(1, T0 + i)) settled.push(i);
+      } else await succeed(id);
+    }
+    expect(await next()).toBeUndefined();
+    expect(settled).toHaveLength(1);
+  });
+
+  it('takes turns between Shows that all fail, so none blocks the others', async () => {
+    const { fail, next } = await stagedImport([1, 2, 3]);
+    const order: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const id = (await next())!;
+      order.push(id);
+      expect(await fail(id, T0 + i * 60_000)).toBe(false);
+    }
+    expect(order).toEqual([1, 2, 3, 1, 2, 3]);
+  });
+
+  it('settles the last Show left only after a day of failures with no long gap', async () => {
+    const { fail, next } = await stagedImport([1]);
+    expect(await fail(1, T0)).toBe(false);
+    // Two hours with no try (say, the link broken): the run starts again.
+    expect(await fail(1, T0 + 2 * HOUR)).toBe(false);
+    expect(await fail(1, T0 + 25 * HOUR)).toBe(false);
+    let at = T0 + 25 * HOUR;
+    let settledAt: number | null = null;
+    while (settledAt === null && at < T0 + 60 * HOUR) {
+      at += 5 * 60_000;
+      if (await fail(1, at)) settledAt = at;
+    }
+    expect(settledAt).toBe(T0 + 49 * HOUR);
+    expect(await next()).toBeUndefined();
+  });
+
+  it('does not settle a Show for failing a day while other Shows are still pending', async () => {
+    const { fail } = await stagedImport([1, 2]);
+    for (let at = T0; at <= T0 + 30 * HOUR; at += 30 * 60_000) {
+      expect(await fail(1, at)).toBe(false);
+    }
   });
 });
 
