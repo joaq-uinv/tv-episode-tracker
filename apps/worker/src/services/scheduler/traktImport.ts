@@ -81,9 +81,11 @@ type Stop = 'budget' | 'later';
  * User whose work fails is skipped for the tick (the others still run, and
  * the run then fails, so the Owner is told after three in a row; the next
  * pass starts again from the first User). A staged Show that keeps failing
- * while other Shows succeed (3 times), or for a day, is settled (not
- * matched, or its history read stops) so it cannot stall the import; an
- * outage (every Show failing) settles nothing in that day. The job cursor is the last User handled.
+ * while other Shows succeed (3 times, over at least an hour) is settled
+ * (not matched, or its history read stops) so it cannot stall the import;
+ * so are the Shows left once every one of them has been failing for a day
+ * (`recordShowFailure`). A shorter outage (every Show failing) settles
+ * nothing. The job cursor is the last User handled.
  */
 export const traktImport: Step = {
   name: 'traktImport',

@@ -96,7 +96,13 @@ const UNMATCHED_EPISODES = `
 
 /** Failed units in a row after which a staged Show is settled (recordShowFailure). */
 export const MAX_SHOW_ATTEMPTS = 3;
-/** The last Show left unhandled, failing this long, is settled without that evidence. */
+/** A Show settled by MAX_SHOW_ATTEMPTS has been failing at least this long (a short outage settles nothing). */
+export const MIN_FAILING_MS = 60 * 60 * 1000;
+/**
+ * When every Show left unhandled has been failing this long (the last one
+ * left, or several that all keep failing), they are settled without that
+ * evidence.
+ */
 export const SETTLE_AFTER_MS = 24 * 60 * 60 * 1000;
 /** A gap this long between two failures of a Show starts a new run (`failing_since`). */
 export const FAILURE_GAP_MS = 60 * 60 * 1000;
@@ -338,11 +344,13 @@ export function traktImportRepository(db: Db) {
      * failure counts against the Show only if another Show's unit succeeded
      * since its previous one: during an outage (TVmaze or Trakt down, every
      * Show failing) nothing is counted. After MAX_SHOW_ATTEMPTS such
-     * failures the Show is settled, so one Show the Catalog or Trakt keeps
-     * failing for cannot stall the import: a pending match becomes not
-     * matched; a history read stops, keeping the watched list's dates. The
-     * last Show left unhandled has no other to succeed meanwhile: it is
-     * settled after failing for SETTLE_AFTER_MS with no gap over
+     * failures, over a run of at least MIN_FAILING_MS, the Show is settled,
+     * so one Show the Catalog or Trakt keeps failing for cannot stall the
+     * import: a pending match becomes not matched; a history read stops,
+     * keeping the watched list's dates. When every Show left unhandled has
+     * been failing for SETTLE_AFTER_MS (no other Show can succeed
+     * meanwhile: the last one left, or several that all keep failing), it
+     * is settled without that evidence. A run of failures has no gap over
      * FAILURE_GAP_MS (a gap, such as a day with the link broken, starts a
      * new run). A failed Show waits its turn (`nextShow`). Answers whether
      * it settled the Show.
@@ -376,13 +384,20 @@ export function traktImportRepository(db: Db) {
                history_page = null, failed_at_units = null, failing_since = null,
                last_failed_at = null
              where user_id = ?1 and trakt_show_id = ?2 and ${guard}
-               and (attempts >= ?3 or (failing_since <= ?4 and not exists (
+               and ((attempts >= ?3 and failing_since <= ?5) or (failing_since <= ?4 and not exists (
                  select 1 from trakt_import_shows o where o.user_id = ?1
                    and o.trakt_show_id <> ?2
-                   and (o.match = 'pending' or o.history_page is not null))))
+                   and (o.match = 'pending' or o.history_page is not null)
+                   and (o.last_failed_at is null or o.failing_since > ?4))))
              returning trakt_show_id`,
           )
-          .bind(userId, traktShowId, MAX_SHOW_ATTEMPTS, now - SETTLE_AFTER_MS),
+          .bind(
+            userId,
+            traktShowId,
+            MAX_SHOW_ATTEMPTS,
+            now - SETTLE_AFTER_MS,
+            now - MIN_FAILING_MS,
+          ),
         countDone(userId, startedAt),
       ]);
       return (settled?.results.length ?? 0) > 0;

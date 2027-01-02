@@ -724,12 +724,14 @@ describe('failing staged Shows', () => {
     await succeed(3);
     // Two other units succeeded: its turn again, before the untried one.
     expect(await next()).toBe(1);
-    expect(await fail(1, T0 + 1)).toBe(false);
+    expect(await fail(1, T0 + 60_000)).toBe(false);
     expect(await next()).toBe(4);
     await succeed(4);
-    // The last Show left: a third counted failure settles it, with no day to wait.
+    // A third counted failure, but within the hour: a short outage settles nothing.
     expect(await next()).toBe(1);
-    expect(await fail(1, T0 + 2)).toBe(true);
+    expect(await fail(1, T0 + 2 * 60_000)).toBe(false);
+    // Still failing an hour on: settled, with no day to wait.
+    expect(await fail(1, T0 + 61 * 60_000)).toBe(true);
     expect(await next()).toBeUndefined();
   });
 
@@ -740,11 +742,12 @@ describe('failing staged Shows', () => {
       const id = await next();
       if (id === undefined) break;
       if (id === 1) {
-        if (await fail(1, T0 + i)) settled.push(i);
+        if (await fail(1, T0 + i * 10 * 60_000)) settled.push(i);
       } else await succeed(id);
     }
     expect(await next()).toBeUndefined();
-    expect(settled).toHaveLength(1);
+    // Failed on turns 0 and 3, then the third counted failure an hour on.
+    expect(settled).toEqual([6]);
   });
 
   it('takes turns between Shows that all fail, so none blocks the others', async () => {
@@ -772,6 +775,19 @@ describe('failing staged Shows', () => {
     }
     expect(settledAt).toBe(T0 + 49 * HOUR);
     expect(await next()).toBeUndefined();
+  });
+
+  it('settles the Shows left once every one of them has been failing for a day', async () => {
+    const { fail, next } = await stagedImport([1, 2]);
+    const settledAt: number[] = [];
+    for (let at = T0; at <= T0 + 26 * HOUR; at += 5 * 60_000) {
+      const id = await next();
+      if (id === undefined) break;
+      if (await fail(id, at)) settledAt.push(at);
+    }
+    expect(await next()).toBeUndefined();
+    expect(settledAt).toHaveLength(2);
+    expect(settledAt[0]).toBeGreaterThanOrEqual(T0 + 24 * HOUR);
   });
 
   it('does not settle a Show for failing a day while other Shows are still pending', async () => {
