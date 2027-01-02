@@ -387,8 +387,8 @@ const cases: IsolationCase[] = [
     covers: 'traktImport.saveMatch',
     name: 'changes neither B’s staged Show nor the Show’s Trakt id',
     async run({ db, repos, a, bTraktShowId, showId }) {
-      await repos.traktImport.saveMatch(a, 5_000, bTraktShowId, showId);
-      await repos.traktImport.saveMatch(a, 5_000, bTraktShowId, null);
+      await repos.traktImport.saveMatch(a, 5_000, bTraktShowId, showId, 9e15);
+      await repos.traktImport.saveMatch(a, 5_000, bTraktShowId, null, 9e15);
       const [row] = await db.select({ t: shows.traktId }).from(shows).where(eq(shows.id, showId));
       expect(row?.t).toBeNull();
     },
@@ -406,7 +406,14 @@ const cases: IsolationCase[] = [
     covers: 'traktImport.saveHistory',
     name: 'does not write B’s staged Episodes',
     async run({ repos, a, bTraktShowId }) {
-      await repos.traktImport.saveHistory(a, 5_000, bTraktShowId, [{ s: 9, n: 9, w: 1 }], null);
+      await repos.traktImport.saveHistory(
+        a,
+        5_000,
+        bTraktShowId,
+        [{ s: 9, n: 9, w: 1 }],
+        null,
+        9e15,
+      );
     },
   },
   {

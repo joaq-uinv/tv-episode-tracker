@@ -223,6 +223,12 @@ export const traktImports = sqliteTable(
     readyAt: integer('ready_at'),
     /** Show units (matches, history pages) that succeeded: evidence an upstream works. */
     unitsOk: integer('units_ok').notNull().default(0),
+    /**
+     * When a Show unit (a match or history page, succeeded or failed) last
+     * ran. A gap of over an hour before a failure (say, days with the link
+     * broken) starts every failing Show's run again (`failing_since`).
+     */
+    lastUnitAt: integer('last_unit_at'),
   },
   (t) => [
     index('trakt_imports_ready_idx').on(t.status, t.readyAt),
@@ -262,8 +268,9 @@ export const traktImportShows = sqliteTable(
     /**
      * Failures of this Show counted as its own: one counts only if some other
      * Show's unit succeeded since its previous failure (an outage is not about
-     * one Show). Settled after 3 (or, for the last Show left, after failing
-     * for a day), so it cannot stall the import.
+     * one Show). Settled on a third counted failure once failing for an hour;
+     * or once every Show left has been failing for a day (`recordShowFailure`),
+     * so it cannot stall the import.
      */
     attempts: integer('attempts').notNull().default(0),
     /**
@@ -274,9 +281,8 @@ export const traktImportShows = sqliteTable(
     failedAtUnits: integer('failed_at_units'),
     /**
      * When this Show's current run of failures began (null: its last unit
-     * succeeded). A gap of over an hour between failures starts a new run.
-     * The last Show left unhandled, failing for a day, is settled too: no
-     * other Show is left to succeed meanwhile.
+     * succeeded). A gap of over an hour in the import's units
+     * (`trakt_imports.last_unit_at`) starts a new run.
      */
     failingSince: integer('failing_since'),
     /** When this Show last failed (null: its last unit succeeded); failing Shows take turns by it. */

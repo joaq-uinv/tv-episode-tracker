@@ -96,7 +96,7 @@ const UNMATCHED_EPISODES = `
 
 /** Failed units in a row after which a staged Show is settled (recordShowFailure). */
 export const MAX_SHOW_ATTEMPTS = 3;
-/** A Show settled by MAX_SHOW_ATTEMPTS has been failing at least this long (a short outage settles nothing). */
+/** A Show settled by MAX_SHOW_ATTEMPTS has been failing at least this long. */
 export const MIN_FAILING_MS = 60 * 60 * 1000;
 /**
  * When every Show left unhandled has been failing this long (the last one
@@ -104,7 +104,7 @@ export const MIN_FAILING_MS = 60 * 60 * 1000;
  * evidence.
  */
 export const SETTLE_AFTER_MS = 24 * 60 * 60 * 1000;
-/** A gap this long between two failures of a Show starts a new run (`failing_since`). */
+/** A gap this long in the import's units starts every failing Show's run again (`failing_since`). */
 export const FAILURE_GAP_MS = 60 * 60 * 1000;
 /** Other Shows' units that succeed before a failed Show is tried again. */
 export const RETRY_AFTER_UNITS = 2;
@@ -277,8 +277,8 @@ export function traktImportRepository(db: Db) {
     /**
      * The next staged Show not yet handled. A Show that failed waits until
      * RETRY_AFTER_UNITS other units have succeeded, then goes first; when
-     * every Show left has failed (an outage), the one that failed longest
-     * ago goes first, so no failing Show blocks the others. Otherwise by
+     * every Show left has failed (an outage), they take turns by when each
+     * last failed, so no failing Show blocks the others. Otherwise by
      * Trakt id.
      */
     async nextShow(userId: UserId): Promise<StagedShow | undefined> {
@@ -307,6 +307,7 @@ export function traktImportRepository(db: Db) {
       startedAt: number,
       traktShowId: number,
       showId: number | null,
+      now: number,
     ): Promise<void> {
       const guard = running(startedAt);
       const update = d1
@@ -322,7 +323,7 @@ export function traktImportRepository(db: Db) {
           showId,
           showId === null ? null : 1,
         );
-      const statements = [update, countDone(userId, startedAt, true)];
+      const statements = [update, countDone(userId, startedAt, now, true)];
       if (showId !== null) {
         // Shared Catalog data: the Show's Trakt id, for pull and reconcile later;
         // only for a Show staged in this User's own running import.
@@ -343,17 +344,17 @@ export function traktImportRepository(db: Db) {
      * Records a failed unit (match or history page) of a staged Show. A
      * failure counts against the Show only if another Show's unit succeeded
      * since its previous one: during an outage (TVmaze or Trakt down, every
-     * Show failing) nothing is counted. After MAX_SHOW_ATTEMPTS such
-     * failures, over a run of at least MIN_FAILING_MS, the Show is settled,
-     * so one Show the Catalog or Trakt keeps failing for cannot stall the
-     * import: a pending match becomes not matched; a history read stops,
-     * keeping the watched list's dates. When every Show left unhandled has
-     * been failing for SETTLE_AFTER_MS (no other Show can succeed
-     * meanwhile: the last one left, or several that all keep failing), it
-     * is settled without that evidence. A run of failures has no gap over
-     * FAILURE_GAP_MS (a gap, such as a day with the link broken, starts a
-     * new run). A failed Show waits its turn (`nextShow`). Answers whether
-     * it settled the Show.
+     * Show failing) nothing is counted. On a third counted failure, once it
+     * has been failing for MIN_FAILING_MS, the Show is settled, so one Show
+     * the Catalog or Trakt keeps failing for cannot stall the import: a
+     * pending match becomes not matched; a history read stops, keeping the
+     * watched list's dates. When every Show left unhandled has been failing
+     * for SETTLE_AFTER_MS (no other Show can succeed meanwhile: the last one
+     * left, or several that all keep failing, as in an outage that long), it
+     * is settled without that evidence. A gap of over FAILURE_GAP_MS in the
+     * import's units (`last_unit_at`: say, days with the link broken)
+     * starts every failing Show's run again. A failed Show waits its turn
+     * (`nextShow`). Answers whether it settled the Show.
      */
     async recordShowFailure(
       userId: UserId,
@@ -363,19 +364,17 @@ export function traktImportRepository(db: Db) {
     ): Promise<boolean> {
       const guard = running(startedAt);
       const unitsOk = `(select units_ok from trakt_imports where user_id = ?1)`;
+      const unhandled = `(match = 'pending' or history_page is not null)`;
       const [, settled] = await d1.batch([
+        // After a gap, every failing Show's run starts again.
         d1
           .prepare(
-            `update trakt_import_shows set
-               attempts = case when failed_at_units is null or failed_at_units < ${unitsOk}
-                 then attempts + 1 else attempts end,
-               failed_at_units = ${unitsOk},
-               failing_since = case when last_failed_at is null or last_failed_at < ?3 - ?4
-                 then ?3 else coalesce(failing_since, ?3) end,
-               last_failed_at = ?3
-             where user_id = ?1 and trakt_show_id = ?2 and ${guard}`,
+            `update trakt_import_shows set failing_since = ?2
+             where user_id = ?1 and failing_since is not null and ${guard}
+               and (select last_unit_at from trakt_imports where user_id = ?1) < ?2 - ?3`,
           )
-          .bind(userId, traktShowId, now, FAILURE_GAP_MS),
+          .bind(userId, now, FAILURE_GAP_MS),
+        // Settling reads the row as it was before this failure.
         d1
           .prepare(
             `update trakt_import_shows set attempts = 0,
@@ -383,12 +382,15 @@ export function traktImportRepository(db: Db) {
                show_id = case when match = 'pending' then null else show_id end,
                history_page = null, failed_at_units = null, failing_since = null,
                last_failed_at = null
-             where user_id = ?1 and trakt_show_id = ?2 and ${guard}
-               and ((attempts >= ?3 and failing_since <= ?5) or (failing_since <= ?4 and not exists (
-                 select 1 from trakt_import_shows o where o.user_id = ?1
-                   and o.trakt_show_id <> ?2
-                   and (o.match = 'pending' or o.history_page is not null)
-                   and (o.last_failed_at is null or o.failing_since > ?4))))
+             where user_id = ?1 and trakt_show_id = ?2 and ${unhandled} and ${guard}
+               and ((attempts + 1 >= ?3
+                   and (failed_at_units is null or failed_at_units < ${unitsOk})
+                   and coalesce(failing_since, ?6) <= ?5)
+                 or (coalesce(failing_since, ?6) <= ?4 and not exists (
+                   select 1 from trakt_import_shows o where o.user_id = ?1
+                     and o.trakt_show_id <> ?2
+                     and (o.match = 'pending' or o.history_page is not null)
+                     and (o.failing_since is null or o.failing_since > ?4))))
              returning trakt_show_id`,
           )
           .bind(
@@ -397,8 +399,20 @@ export function traktImportRepository(db: Db) {
             MAX_SHOW_ATTEMPTS,
             now - SETTLE_AFTER_MS,
             now - MIN_FAILING_MS,
+            now,
           ),
-        countDone(userId, startedAt),
+        d1
+          .prepare(
+            `update trakt_import_shows set
+               attempts = case when failed_at_units is null or failed_at_units < ${unitsOk}
+                 then attempts + 1 else attempts end,
+               failed_at_units = ${unitsOk},
+               failing_since = coalesce(failing_since, ?3),
+               last_failed_at = ?3
+             where user_id = ?1 and trakt_show_id = ?2 and ${unhandled} and ${guard}`,
+          )
+          .bind(userId, traktShowId, now),
+        countDone(userId, startedAt, now),
       ]);
       return (settled?.results.length ?? 0) > 0;
     },
@@ -410,6 +424,7 @@ export function traktImportRepository(db: Db) {
       traktShowId: number,
       watched: StagedEpisode[],
       nextPage: number | null,
+      now: number,
     ): Promise<void> {
       await d1.batch([
         d1
@@ -419,7 +434,7 @@ export function traktImportRepository(db: Db) {
              where user_id = ?1 and trakt_show_id = ?2 and ${running(startedAt)}`,
           )
           .bind(userId, traktShowId, JSON.stringify(watched), nextPage),
-        countDone(userId, startedAt, true),
+        countDone(userId, startedAt, now, true),
       ]);
     },
 
@@ -632,16 +647,15 @@ export function traktImportRepository(db: Db) {
   };
 
   /** Recounts the handled Shows, for the progress shown in Ajustes; counts a succeeded unit. */
-  function countDone(userId: UserId, startedAt: number, succeeded = false) {
+  function countDone(userId: UserId, startedAt: number, now: number, succeeded = false) {
     return d1
       .prepare(
         `update trakt_imports set shows_done = (select count(*) from trakt_import_shows
-           where user_id = ?1 and match <> 'pending' and history_page is null)${
-             succeeded ? ', units_ok = units_ok + 1' : ''
-           }
+           where user_id = ?1 and match <> 'pending' and history_page is null),
+           last_unit_at = ?3${succeeded ? ', units_ok = units_ok + 1' : ''}
          where user_id = ?1 and status = 'running' and started_at = ?2`,
       )
-      .bind(userId, startedAt);
+      .bind(userId, startedAt, now);
   }
 }
 

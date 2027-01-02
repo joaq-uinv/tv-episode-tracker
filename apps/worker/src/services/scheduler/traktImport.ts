@@ -316,7 +316,7 @@ async function importWork(
           await repo.recordShowFailure(userId, startedAt, show.traktShowId, ctx.now);
         throw error;
       }
-      await repo.saveMatch(userId, startedAt, show.traktShowId, showId);
+      await repo.saveMatch(userId, startedAt, show.traktShowId, showId, ctx.now);
       progress();
       continue;
     }
@@ -344,6 +344,7 @@ async function importWork(
       show.traktShowId,
       mergePlays(show.watched, plays.items),
       page >= plays.pageCount ? null : page + 1,
+      ctx.now,
     );
     progress();
   }
