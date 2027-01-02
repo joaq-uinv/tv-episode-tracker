@@ -403,6 +403,62 @@ describe('Ajustes → Trakt', () => {
     expect(within(section).getByRole('button', { name: 'Reconectar' })).toBeTruthy();
   });
 
+  function withImport(imp: Record<string, unknown>) {
+    const answer = server({ linked: true });
+    return renderApp('/ajustes', (call) => {
+      if (call.path === '/trakt/import' && call.method === 'GET') return { status: 200, body: imp };
+      if (call.path === '/trakt/import/confirm') {
+        Object.assign(imp, {
+          status: 'confirmed',
+          preview: null,
+          issues: [{ kind: 'show_not_matched', title: 'Ninguna', year: 1999, episodes: [] }],
+        });
+        return { status: 200, body: { ok: true } };
+      }
+      return answer(call);
+    });
+  }
+  const IMPORT = { kind: 'import', listing: false, startedAt: 1, preview: null, issues: [] };
+
+  it('shows the import’s progress while it runs', async () => {
+    withImport({ ...IMPORT, status: 'running', showsTotal: 120, showsDone: 40 });
+    const section = await trakt();
+    expect(await within(section).findByText(/Importando… 40 de 120 series/)).toBeTruthy();
+    expect(within(section).getByRole('button', { name: 'Cancelar importación' })).toBeTruthy();
+  });
+
+  it('shows the preview once ready, and confirms it', async () => {
+    const { calls } = withImport({
+      ...IMPORT,
+      status: 'ready',
+      showsTotal: 3,
+      showsDone: 3,
+      preview: {
+        matched: [
+          { showId: 1, name: 'Uno', posterUrl: null, episodes: 10, newEpisodes: 4, tracked: true },
+          { showId: 2, name: 'Dos', posterUrl: null, episodes: 3, newEpisodes: 3, tracked: false },
+        ],
+        notMatched: [{ title: 'Ninguna', year: 1999 }],
+        episodesNotMatched: 2,
+        toSend: 1,
+      },
+    });
+    const section = await trakt();
+    const user = userEvent.setup();
+    await user.click(await within(section).findByRole('button', { name: 'Ver vista previa' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Vista previa de la importación' });
+    expect(
+      within(sheet).getByText(/Se agregan 1 serie como “Viendo” y 7 episodios vistos/),
+    ).toBeTruthy();
+    expect(within(sheet).getByText(/1 episodio visto en la app no está en Trakt/)).toBeTruthy();
+    expect(within(sheet).getByText('Ninguna (1999)')).toBeTruthy();
+    await user.click(within(sheet).getByRole('button', { name: 'Confirmar' }));
+    expect(await screen.findByText('Historial importado.')).toBeTruthy();
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/trakt/import/confirm')).toBe(true);
+    expect(await within(section).findByRole('button', { name: 'Reimportar' })).toBeTruthy();
+    expect(within(section).getByRole('button', { name: 'Sin coincidencia (1)' })).toBeTruthy();
+  });
+
   it('unlinks after confirming, and says when Trakt was not told', async () => {
     const { calls } = renderApp('/ajustes', server({ linked: true }));
     const user = userEvent.setup();

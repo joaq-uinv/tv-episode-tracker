@@ -116,6 +116,13 @@ describe('Trakt link (spec FR-60, ADR 0007)', () => {
       status: 'active',
       username: 'owner',
     });
+    // A first link starts the import (spec FR-61), which the scheduler runs.
+    expect(await (await c.call('/trakt/import')).json()).toMatchObject({
+      status: 'running',
+      kind: 'import',
+      listing: true,
+      preview: null,
+    });
   });
 
   it('accepts a callback once', async () => {
@@ -185,6 +192,7 @@ describe('Trakt link (spec FR-60, ADR 0007)', () => {
         ...repos.trakt,
         insertAccount: () => Promise.reject(new Error('D1 down')),
       },
+      traktImport: repos.traktImport,
     };
     const service = traktLinkService({
       repos: failing,

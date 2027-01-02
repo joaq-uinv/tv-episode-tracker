@@ -104,3 +104,49 @@ trakt.delete('/link', requireUser, async (c) => {
   const revoked = await service(c).unlink(c.var.userId);
   return c.json({ revoked });
 });
+
+/**
+ * The import (spec FR-61): progress while it runs, the preview once ready,
+ * and the unresolved "Sin coincidencia" list. `status` is `none` when the
+ * User never had one.
+ */
+trakt.get('/import', requireUser, async (c) => {
+  const repo = c.var.repos.traktImport;
+  const [imp, issues] = await Promise.all([repo.get(c.var.userId), repo.issues(c.var.userId)]);
+  const listing =
+    imp?.status === 'running' && (imp.cursor === null || !imp.cursor.includes('"shows"'));
+  return c.json({
+    status: imp?.status ?? 'none',
+    kind: imp?.kind ?? null,
+    listing,
+    showsTotal: imp?.showsTotal ?? 0,
+    showsDone: imp?.showsDone ?? 0,
+    startedAt: imp?.startedAt ?? null,
+    preview: imp?.status === 'ready' ? await repo.preview(c.var.userId) : null,
+    issues,
+  });
+});
+
+/** Confirms a ready import; `409 not_ready` when there is none to confirm. */
+trakt.post('/import/confirm', requireUser, async (c) => {
+  const confirmed = await c.var.repos.traktImport.confirm(c.var.userId, Date.now());
+  return confirmed ? c.json({ ok: true }) : c.json({ error: 'not_ready' }, 409);
+});
+
+/** Cancels a running or ready import; idempotent. */
+trakt.delete('/import', requireUser, async (c) => {
+  await c.var.repos.traktImport.cancel(c.var.userId);
+  return c.json({ ok: true });
+});
+
+/**
+ * Re-import (spec FR-66): starts a new import, which the `traktImport` step
+ * runs. Needs an active link; refused while an import is running or ready.
+ */
+trakt.post('/reimport', requireUser, async (c) => {
+  const account = await c.var.repos.trakt.account(c.var.userId);
+  if (account?.status !== 'active') return c.json({ error: 'not_linked' }, 409);
+  const kind = account.syncStartedAt === null ? 'import' : 'reimport';
+  const started = await c.var.repos.traktImport.start(c.var.userId, kind, Date.now(), true);
+  return started ? c.json({ ok: true }) : c.json({ error: 'import_in_progress' }, 409);
+});

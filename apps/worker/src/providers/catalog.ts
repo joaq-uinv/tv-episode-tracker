@@ -46,6 +46,8 @@ export interface CatalogProvider {
   show(tvmazeId: number): Promise<{ show: CatalogShow; episodes: CatalogEpisode[] } | undefined>;
   /** Shows changed in the last day or week, with their change time (epoch ms). */
   updatedShows(since: 'day' | 'week'): Promise<Map<number, number>>;
+  /** The Catalog id of the Show with this TVDB or IMDb id; undefined if none. */
+  lookup(by: 'thetvdb' | 'imdb', id: string): Promise<number | undefined>;
 }
 
 /** The Catalog could not answer (rate limit, outage, bad payload). */

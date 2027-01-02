@@ -58,6 +58,8 @@ describe('housekeeping step', () => {
       telegramUpdates: 7 * DAY,
       appliedOps: 30 * DAY,
       traktOauthStates: DAY,
+      traktImportShows: 30 * DAY,
+      traktImports: 30 * DAY,
     });
   });
 

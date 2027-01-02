@@ -60,7 +60,7 @@ const RAW_ERROR_LOGS = [
 
 const SCHEDULER_ONLY = {
   regex:
-    '(^|/)(housekeeping|catalogRefresh|alertQueue|jobState|detectAired|detectPostponed|deliverAlerts|weeklyDigest)(\\.[jt]s)?$',
+    '(^|/)(housekeeping|catalogRefresh|alertQueue|jobState|detectAired|detectPostponed|deliverAlerts|weeklyDigest|traktUsers)(\\.[jt]s)?$',
   message: 'Only the scheduler may query across Users (architecture §5).',
 };
 
@@ -123,7 +123,7 @@ export default tseslint.config(
         ...RAW_ERROR_LOGS,
         {
           selector:
-            'ImportExpression[source.value=/housekeeping|catalogRefresh|alertQueue|jobState|detectAired|detectPostponed|deliverAlerts|weeklyDigest/]',
+            'ImportExpression[source.value=/housekeeping|catalogRefresh|alertQueue|jobState|detectAired|detectPostponed|deliverAlerts|weeklyDigest|traktUsers/]',
           message: SCHEDULER_ONLY.message,
         },
       ],

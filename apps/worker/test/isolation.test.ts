@@ -8,11 +8,16 @@ import {
   passkeys,
   recoveryCodes,
   sessions,
+  shows,
+  syncIssues,
   telegramLinkCodes,
   telegramLinks,
   trackedShows,
   traktAccounts,
+  traktImports,
+  traktImportShows,
   traktOauthStates,
+  traktOutbox,
   users,
   watchStates,
 } from '../src/db/schema';
@@ -54,7 +59,27 @@ async function snapshotB({ db, b }: TwoUsers) {
       .select()
       .from(traktOauthStates)
       .where(eq(traktOauthStates.userId, b)),
+    traktImports: await db.select().from(traktImports).where(eq(traktImports.userId, b)),
+    traktImportShows: await db
+      .select()
+      .from(traktImportShows)
+      .where(eq(traktImportShows.userId, b)),
+    traktOutbox: await db.select().from(traktOutbox).where(eq(traktOutbox.userId, b)),
+    syncIssues: await db.select().from(syncIssues).where(eq(syncIssues.userId, b)),
   };
+}
+
+/** Links a Trakt account for `userId` (imports start only for a linked account). */
+async function linkTrakt(db: TwoUsers['db'], userId: string) {
+  await db.insert(traktAccounts).values({
+    userId,
+    traktUserUuid: `uuid-${userId}`,
+    traktUserSlug: 'a',
+    redirectUri: 'r',
+    accessTokenEnc: 'x',
+    refreshTokenEnc: 'y',
+    expiresAt: 1,
+  });
 }
 
 /** A User created before any other, so neither A nor B is the Owner. */
@@ -300,6 +325,131 @@ const cases: IsolationCase[] = [
     },
   },
   {
+    covers: 'traktImport.get',
+    name: 'does not return B’s import',
+    async run({ repos, a }) {
+      expect(await repos.traktImport.get(a)).toBeUndefined();
+    },
+  },
+  {
+    covers: 'traktImport.start',
+    name: 'starts A’s own import, leaving B’s ready one and its staged Shows',
+    async run({ db, repos, a }) {
+      await linkTrakt(db, a);
+      expect(await repos.traktImport.start(a, 'reimport', 1, true)).toBe(true);
+      expect(await repos.traktImport.get(a)).toMatchObject({ status: 'running' });
+    },
+  },
+  {
+    covers: 'traktImport.saveListPage',
+    name: 'stages for A only, even a first page (which clears staged rows)',
+    async run({ db, repos, a, bTraktShowId }) {
+      await linkTrakt(db, a);
+      await repos.traktImport.start(a, 'import', 1);
+      const show = {
+        traktShowId: bTraktShowId,
+        title: 'x',
+        year: null,
+        externalIds: { tvdb: null, imdb: null, tmdb: null },
+        watched: [],
+      };
+      await repos.traktImport.saveListPage(a, 1, {
+        first: { activityAt: 'x', itemCount: 1 },
+        shows: [show],
+        next: { p: 'shows' },
+      });
+      expect(await repos.traktImport.nextShow(a)).toMatchObject({ title: 'x' });
+    },
+  },
+  {
+    covers: 'traktImport.finishListing',
+    name: 'does not touch B’s import',
+    async run({ repos, a }) {
+      await repos.traktImport.finishListing(a, 5_000);
+      expect(await repos.traktImport.get(a)).toBeUndefined();
+    },
+  },
+  {
+    covers: 'traktImport.restartListing',
+    name: 'deletes none of B’s staged Shows',
+    async run({ repos, a }) {
+      await repos.traktImport.restartListing(a, 5_000);
+    },
+  },
+  {
+    covers: 'traktImport.nextShow',
+    name: 'does not return B’s staged Show',
+    async run({ repos, a }) {
+      expect(await repos.traktImport.nextShow(a)).toBeUndefined();
+    },
+  },
+  {
+    covers: 'traktImport.saveMatch',
+    name: 'changes neither B’s staged Show nor the Show’s Trakt id',
+    async run({ db, repos, a, bTraktShowId, showId }) {
+      await repos.traktImport.saveMatch(a, 5_000, bTraktShowId, showId);
+      await repos.traktImport.saveMatch(a, 5_000, bTraktShowId, null);
+      const [row] = await db.select({ t: shows.traktId }).from(shows).where(eq(shows.id, showId));
+      expect(row?.t).toBeNull();
+    },
+  },
+  {
+    covers: 'traktImport.recordShowFailure',
+    name: 'neither counts nor settles B’s staged Show',
+    async run({ repos, a, bTraktShowId }) {
+      for (let i = 0; i < 3; i++) {
+        expect(await repos.traktImport.recordShowFailure(a, 5_000, bTraktShowId, 9e15)).toBe(false);
+      }
+    },
+  },
+  {
+    covers: 'traktImport.saveHistory',
+    name: 'does not write B’s staged Episodes',
+    async run({ repos, a, bTraktShowId }) {
+      await repos.traktImport.saveHistory(a, 5_000, bTraktShowId, [{ s: 9, n: 9, w: 1 }], null);
+    },
+  },
+  {
+    covers: 'traktImport.markReady',
+    name: 'does not mark B’s import',
+    async run({ repos, a }) {
+      await repos.traktImport.markReady(a, 5_000, 1);
+    },
+  },
+  {
+    covers: 'traktImport.preview',
+    name: 'shows none of B’s staged Shows or marks',
+    async run({ repos, a }) {
+      expect(await repos.traktImport.preview(a)).toEqual({
+        matched: [],
+        notMatched: [],
+        episodesNotMatched: 0,
+        toSend: 0,
+      });
+    },
+  },
+  {
+    covers: 'traktImport.confirm',
+    name: 'confirms nothing of B’s ready import',
+    async run({ repos, a }) {
+      expect(await repos.traktImport.confirm(a, 1)).toBe(false);
+    },
+  },
+  {
+    covers: 'traktImport.cancel',
+    name: 'does not cancel B’s import',
+    async run({ repos, a }) {
+      expect(await repos.traktImport.cancel(a)).toBe(false);
+    },
+  },
+  {
+    covers: 'traktImport.issues',
+    name: 'does not list B’s sync issues',
+    async run({ repos, a }) {
+      expect(await repos.traktImport.issues(a)).toEqual([]);
+    },
+  },
+  {
     covers: 'users.isOwner',
     name: 'is false for A when another User is the earliest',
     async run({ db, repos, a }) {
@@ -457,6 +607,18 @@ const httpCases: { name: string; run: (ctx: TwoUsers, cookie: string) => Promise
       expect(cb.headers.get('Location')).toBe('/ajustes?trakt=expired');
       const del = await client().call('/trakt/link', { cookie, method: 'DELETE' });
       expect(await del.json()).toEqual({ revoked: false });
+    },
+  },
+  {
+    name: 'Trakt import: A sees, confirms, cancels and restarts only A’s own import',
+    async run(_ctx, cookie) {
+      const status = await client().call('/trakt/import', { cookie });
+      expect(await status.json()).toMatchObject({ status: 'none', preview: null, issues: [] });
+      const confirm = await client().call('/trakt/import/confirm', { cookie, body: {} });
+      expect(confirm.status).toBe(409);
+      expect((await client().call('/trakt/import', { cookie, method: 'DELETE' })).status).toBe(200);
+      // A has no Trakt account: nothing to import from.
+      expect((await client().call('/trakt/reimport', { cookie, body: {} })).status).toBe(409);
     },
   },
   {
