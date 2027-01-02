@@ -85,7 +85,7 @@ type Stop = 'budget' | 'later';
  * (not matched, or its history read stops) so it cannot stall the import;
  * so are the Shows left once every one of them has been failing for a day
  * (`recordShowFailure`). A shorter outage (every Show failing) settles
- * nothing. The job cursor is the last User handled.
+ * only a Show whose first failure in it is its third counted one. The job cursor is the last User handled.
  */
 export const traktImport: Step = {
   name: 'traktImport',

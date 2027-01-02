@@ -162,7 +162,8 @@ export function traktImportRepository(db: Db) {
                replace
                  ? `update set kind = excluded.kind, status = 'running', cursor = null,
                       pass_activities_at = null, pass_item_count = null, shows_total = 0,
-                      shows_done = 0, started_at = excluded.started_at, ready_at = null, units_ok = 0
+                      shows_done = 0, started_at = excluded.started_at, ready_at = null, units_ok = 0,
+                      last_unit_at = null
                     where trakt_imports.status not in ('running', 'ready')`
                  : 'nothing'
              }
@@ -323,7 +324,11 @@ export function traktImportRepository(db: Db) {
           showId,
           showId === null ? null : 1,
         );
-      const statements = [update, countDone(userId, startedAt, now, true)];
+      const statements = [
+        restartRunsAfterGap(userId, startedAt, now),
+        update,
+        countDone(userId, startedAt, now, true),
+      ];
       if (showId !== null) {
         // Shared Catalog data: the Show's Trakt id, for pull and reconcile later;
         // only for a Show staged in this User's own running import.
@@ -351,7 +356,10 @@ export function traktImportRepository(db: Db) {
      * watched list's dates. When every Show left unhandled has been failing
      * for SETTLE_AFTER_MS (no other Show can succeed meanwhile: the last one
      * left, or several that all keep failing, as in an outage that long), it
-     * is settled without that evidence. A gap of over FAILURE_GAP_MS in the
+     * is settled without that evidence. An outage shorter than a day settles
+     * nothing else: only a Show with two counted failures and another Show's
+     * success after the second, whose first failure in the outage (an hour
+     * or more into its run) is its third counted one. A gap of over FAILURE_GAP_MS in the
      * import's units (`last_unit_at`: say, days with the link broken)
      * starts every failing Show's run again. A failed Show waits its turn
      * (`nextShow`). Answers whether it settled the Show.
@@ -366,14 +374,7 @@ export function traktImportRepository(db: Db) {
       const unitsOk = `(select units_ok from trakt_imports where user_id = ?1)`;
       const unhandled = `(match = 'pending' or history_page is not null)`;
       const [, settled] = await d1.batch([
-        // After a gap, every failing Show's run starts again.
-        d1
-          .prepare(
-            `update trakt_import_shows set failing_since = ?2
-             where user_id = ?1 and failing_since is not null and ${guard}
-               and (select last_unit_at from trakt_imports where user_id = ?1) < ?2 - ?3`,
-          )
-          .bind(userId, now, FAILURE_GAP_MS),
+        restartRunsAfterGap(userId, startedAt, now),
         // Settling reads the row as it was before this failure.
         d1
           .prepare(
@@ -427,6 +428,7 @@ export function traktImportRepository(db: Db) {
       now: number,
     ): Promise<void> {
       await d1.batch([
+        restartRunsAfterGap(userId, startedAt, now),
         d1
           .prepare(
             `update trakt_import_shows set watched = json(?3), history_page = ?4, attempts = 0,
@@ -647,6 +649,22 @@ export function traktImportRepository(db: Db) {
   };
 
   /** Recounts the handled Shows, for the progress shown in Ajustes; counts a succeeded unit. */
+  /**
+   * After a gap of over FAILURE_GAP_MS with no Show unit run (or none since
+   * `last_unit_at` exists), every failing Show's run starts again. Runs in
+   * every unit's batch, before `countDone` moves `last_unit_at`, whether the
+   * unit succeeds or fails.
+   */
+  function restartRunsAfterGap(userId: UserId, startedAt: number, now: number) {
+    return d1
+      .prepare(
+        `update trakt_import_shows set failing_since = ?2
+         where user_id = ?1 and failing_since is not null and ${running(startedAt)}
+           and coalesce((select last_unit_at from trakt_imports where user_id = ?1), 0) < ?2 - ?3`,
+      )
+      .bind(userId, now, FAILURE_GAP_MS);
+  }
+
   function countDone(userId: UserId, startedAt: number, now: number, succeeded = false) {
     return d1
       .prepare(

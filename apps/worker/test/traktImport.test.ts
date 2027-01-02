@@ -715,7 +715,7 @@ describe('failing staged Shows', () => {
   }
 
   it('tries a failed Show again after others succeed, and settles it on a third counted failure an hour on', async () => {
-    const { fail, succeed, next } = await stagedImport([1, 2, 3, 4, 5]);
+    const { fail, succeed, next } = await stagedImport([1, 2, 3, 4, 5, 6]);
     expect(await next()).toBe(1);
     // Its first failure counts; it waits its turn.
     expect(await fail(1, T0)).toBe(false);
@@ -728,11 +728,15 @@ describe('failing staged Shows', () => {
     expect(await fail(1, T0 + 3 * 60_000)).toBe(false);
     expect(await next()).toBe(4);
     await succeed(4, T0 + 4 * 60_000);
-    // A third counted failure, but within the hour: a short outage settles nothing.
     expect(await next()).toBe(5);
     await succeed(5, T0 + 30 * 60_000);
+    // A third counted failure, but within the hour of failing: not settled.
     expect(await next()).toBe(1);
-    expect(await fail(1, T0 + 5 * 60_000)).toBe(false);
+    expect(await fail(1, T0 + 40 * 60_000)).toBe(false);
+    await succeed(6, T0 + 50 * 60_000);
+    // A fourth, an hour on: settled, with no day to wait.
+    expect(await fail(1, T0 + 61 * 60_000)).toBe(true);
+    expect(await next()).toBeUndefined();
   });
 
   it('settles on a counted failure once failing for an hour, but not in an outage after it', async () => {
@@ -808,6 +812,20 @@ describe('failing staged Shows', () => {
     expect(settledAt).toHaveLength(2);
     expect(settledAt[0]).toBeGreaterThanOrEqual(T0 + 24 * HOUR);
     expect(settledAt[1]).toBeLessThanOrEqual(T0 + 24 * HOUR + 10 * 60_000);
+  });
+
+  it('starts failing runs again after a gap, even when the first unit after it succeeds', async () => {
+    const { fail, succeed } = await stagedImport([1, 2, 3, 4]);
+    // Two counted failures, then two days with no unit run (the link broken).
+    expect(await fail(1, T0)).toBe(false);
+    await succeed(2, T0 + 60_000);
+    expect(await fail(1, T0 + 2 * 60_000)).toBe(false);
+    await succeed(3, T0 + 2 * DAY);
+    // Counted, and the third, but its run began again with the gap: not settled.
+    expect(await fail(1, T0 + 2 * DAY + 60_000)).toBe(false);
+    // An hour into the new run, a counted failure settles it.
+    await succeed(4, T0 + 2 * DAY + 30 * 60_000);
+    expect(await fail(1, T0 + 2 * DAY + 62 * 60_000)).toBe(true);
   });
 
   it('settles many Shows that all keep failing once they have failed for a day', async () => {

@@ -225,8 +225,8 @@ export const traktImports = sqliteTable(
     unitsOk: integer('units_ok').notNull().default(0),
     /**
      * When a Show unit (a match or history page, succeeded or failed) last
-     * ran. A gap of over an hour before a failure (say, days with the link
-     * broken) starts every failing Show's run again (`failing_since`).
+     * ran. A gap of over an hour before the next unit (say, days with the
+     * link broken) starts every failing Show's run again (`failing_since`).
      */
     lastUnitAt: integer('last_unit_at'),
   },
